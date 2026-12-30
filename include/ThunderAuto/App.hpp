@@ -38,6 +38,7 @@
 #include <ThunderLibCore/Auto/ThunderAutoOutputTrajectory.hpp>
 #include <ThunderLibCore/Auto/ThunderAutoProject.hpp>
 
+#include <chrono>
 #include <string>
 #include <filesystem>
 
@@ -84,7 +85,6 @@ class App {
     ADD_AUTO_MODE_STEP,
 
     NEW_ACTION,
-    NEW_ACTION_ADD_TO_GROUP,
     RENAME_ACTION,
     RECURSIVE_ACTION_ERROR,
   };
@@ -97,6 +97,7 @@ class App {
   RecentItemList<std::filesystem::path, 15> m_recentProjects;
 
   bool m_wasUnsaved = false;
+  std::chrono::steady_clock::time_point m_nextAutoSaveTime;
   std::string m_titlebarFilename;
 
   // Popup Modals
@@ -219,7 +220,7 @@ class App {
   void presentRenameActionPopup();
   void presentRecursiveActionErrorPopup();
 
-  void save();
+  bool save();
   void saveAs();
   void csvExportAllTrajectories();
   void csvExportCurrentTrajectory();

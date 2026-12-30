@@ -18,6 +18,14 @@ void NewActionPopup::present(bool* running) {
 
   ThunderAutoProjectState state = m_history.currentState();
 
+  // Actions can disappear while this popup is open, because undo still works.
+  const std::vector<std::string> groupActions = m_actionInfo.actionGroup();
+  for (const std::string& groupActionName : groupActions) {
+    if (!state.actions.contains(groupActionName)) {
+      (void)m_actionInfo.removeGroupAction(groupActionName);
+    }
+  }
+
   presentNameProperty();
 
   ImGui::Separator();
@@ -44,21 +52,25 @@ void NewActionPopup::present(bool* running) {
   const bool isActionNameAlreadyTaken = state.actions.contains(actionName);
   const bool isActionNameEmpty = actionName.empty();
 
-  const bool isCreateDisabled = isActionNameAlreadyTaken || isActionNameEmpty;
+  bool isRecursive = false;
+  if (!isActionNameAlreadyTaken && !isActionNameEmpty && !m_groupName.empty()) {
+    ThunderAutoProjectState newState = state;
+    createAction(newState, actionName);
+    isRecursive = !newState.findActionRecursionPath(actionName).empty();
+  }
+
+  const bool isCreateDisabled = isActionNameAlreadyTaken || isActionNameEmpty || isRecursive;
 
   auto createDisabled = ImGui::Scoped::Disabled(isCreateDisabled);
 
   if (ImGui::Button("Create")) {
     ThunderAutoLogger::Info("Creating new action '{}'", actionName);
 
-    // Add trajectory
-
-    state.addAction(actionName, m_actionInfo);
+    createAction(state, actionName);
 
     // Apply changes
 
     m_history.addState(state);
-    m_newActionName = actionName;
 
     reset();
     *running = false;
@@ -71,7 +83,17 @@ void NewActionPopup::present(bool* running) {
       ImGui::SetTooltip("An action with this name already exists.");
     } else if (isActionNameEmpty) {
       ImGui::SetTooltip("Action name can not be empty.");
+    } else if (isRecursive) {
+      ImGui::SetTooltip("This action would be added to '%s', so it can not run '%s'.", m_groupName.c_str(),
+                        m_groupName.c_str());
     }
+  }
+}
+
+void NewActionPopup::createAction(ThunderAutoProjectState& state, const std::string& actionName) const {
+  state.addAction(actionName, m_actionInfo);
+  if (state.actions.contains(m_groupName)) {
+    (void)state.getAction(m_groupName).addGroupAction(actionName);
   }
 }
 

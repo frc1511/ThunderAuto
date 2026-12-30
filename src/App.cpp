@@ -10,6 +10,8 @@
 #include <imgui_raii.h>
 #include <imgui_internal.h>
 
+static constexpr std::chrono::seconds kAutoSaveRetryDelay(30);
+
 void App::setupDockspace(ImGuiID dockspaceID) {
   ImGuiViewport* viewport = ImGui::GetMainViewport();
 
@@ -108,9 +110,16 @@ void App::present() {
 
   bool isUnsaved = m_documentManager.isUnsaved();
 
-  if (isUnsaved && m_documentManager.settings().autoSave) {
-    save();
-    isUnsaved = false;
+  // Wait until popups are closed, so that a failed save doesn't replace one with the error popup.
+  const auto now = std::chrono::steady_clock::now();
+  if (isUnsaved && m_documentManager.settings().autoSave && m_projectEvent == ProjectEvent::NONE &&
+      now >= m_nextAutoSaveTime) {
+    if (save()) {
+      isUnsaved = false;
+    } else {
+      // Don't try again right away, otherwise the error popup would never go away.
+      m_nextAutoSaveTime = now + kAutoSaveRetryDelay;
+    }
   }
 
   if (isUnsaved != m_wasUnsaved) {
@@ -191,9 +200,11 @@ void App::presentProjectPages() {
           break;
         case NEW_ACTION:
           m_projectEvent = ProjectEvent::NEW_ACTION;
+          m_newActionPopup.prepareForOpen();
           break;
         case NEW_ACTION_ADD_TO_GROUP:
-          m_projectEvent = ProjectEvent::NEW_ACTION_ADD_TO_GROUP;
+          m_projectEvent = ProjectEvent::NEW_ACTION;
+          m_newActionPopup.prepareForOpen(m_actionsPage.eventActionName());
           break;
         case INVALID_OPERATION_RECURSIVE_ACTION:
           m_projectEvent = ProjectEvent::RECURSIVE_ACTION_ERROR;
@@ -335,7 +346,6 @@ void App::presentProjectEventPopups() {
       presentAddAutoModeStepPopup();
       break;
     case NEW_ACTION:
-    case NEW_ACTION_ADD_TO_GROUP:
       presentNewActionPopup();
       break;
     case RECURSIVE_ACTION_ERROR:
@@ -926,7 +936,11 @@ void App::presentUnsavedPopup() {
   switch (result) {
     using enum UnsavedPopup::Result;
     case SAVE:
-      save();
+      if (!save()) {
+        // Keep the project open so that nothing gets lost. save() already set up the error popup.
+        m_eventState = m_nextEventState = EventState::NONE;
+        break;
+      }
       m_documentManager.close();
       m_eventState = m_nextEventState;
       m_nextEventState = EventState::NONE;
@@ -1138,22 +1152,6 @@ void App::presentNewActionPopup() {
   if (showingPopup)
     return;
 
-  ThunderAutoProjectState projectState = m_documentEditManager.currentState();
-
-  switch (m_projectEvent) {
-    using enum ProjectEvent;
-    case NEW_ACTION:
-      break;
-    case NEW_ACTION_ADD_TO_GROUP: {
-      std::string actionGroupName = m_actionsPage.eventActionName();
-      ThunderAutoAction& actionGroup = projectState.getAction(actionGroupName);
-      actionGroup.addGroupAction(m_newActionPopup.newActionName());
-      m_documentEditManager.addState(projectState);
-    } break;
-    default:
-      ThunderAutoUnreachable("Invalid new action project event state");
-  }
-
   m_projectEvent = ProjectEvent::NONE;
 }
 
@@ -1183,7 +1181,7 @@ void App::presentRenameActionPopup() {
   m_projectEvent = ProjectEvent::NONE;
 }
 
-void App::save() {
+bool App::save() {
   std::string projectSaveError;
 
   try {
@@ -1199,7 +1197,11 @@ void App::save() {
   if (!projectSaveError.empty()) {
     m_saveProjectErrorPopup.setError(projectSaveError);
     m_projectEvent = ProjectEvent::SAVE_ERROR;
+    return false;
   }
+
+  m_nextAutoSaveTime = {};
+  return true;
 }
 
 void App::saveAs() {

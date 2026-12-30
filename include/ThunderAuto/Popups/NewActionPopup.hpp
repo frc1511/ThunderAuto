@@ -11,7 +11,7 @@ class NewActionPopup : public Popup {
   DocumentEditManager& m_history;
 
   char m_actionNameBuffer[256] = "";
-  std::string m_newActionName;
+  std::string m_groupName;
 
   ThunderAutoAction m_actionInfo;
 
@@ -22,9 +22,18 @@ class NewActionPopup : public Popup {
 
   void present(bool* running) override;
 
-  const std::string& newActionName() const noexcept { return m_newActionName; }
+  /**
+   * Prepare to create a new action.
+   *
+   * @param groupName The action group to add the new action to, or an empty string to not add it to a group.
+   */
+  void prepareForOpen(const std::string& groupName = "") {
+    reset();
+    m_groupName = groupName;
+  }
 
   void reset() noexcept {
+    m_groupName.clear();
     m_actionNameBuffer[0] = '\0';
     m_actionInfo = ThunderAutoAction();
   }
@@ -34,5 +43,8 @@ class NewActionPopup : public Popup {
   void presentTypeProperty();
   void presentSequentialActionGroup(const ThunderAutoProjectState& state);
   void presentConcurrentActionGroup(const ThunderAutoProjectState& state);
+
+  // Adds the new action to a project state, and to the action group if there is one.
+  void createAction(ThunderAutoProjectState& state, const std::string& actionName) const;
 };
 

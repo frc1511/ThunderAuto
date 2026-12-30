@@ -358,3 +358,14 @@ build_resource("${THUNDERAUTO_RES_DIR}/fonts/Roboto/Roboto-Bold.ttf"          "R
 build_resource("${THUNDERAUTO_RES_DIR}/fonts/Ubuntu/Ubuntu-Regular.ttf"       "Ubuntu_Regular_ttf")
 build_resource("${THUNDERAUTO_RES_DIR}/fonts/Ubuntu/Ubuntu-Bold.ttf"          "Ubuntu_Bold_ttf")
 build_resource("${THUNDERAUTO_RES_DIR}/fonts/LucideIcons/lucide.ttf"          "Lucide_ttf")
+
+###
+### Tests
+###
+
+# ThunderLib provides this option and fetches Catch2.
+if(BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
+

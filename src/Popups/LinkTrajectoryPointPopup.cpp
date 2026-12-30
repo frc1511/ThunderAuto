@@ -110,9 +110,14 @@ void LinkTrajectoryPointPopup::present(bool* running) {
       m_history.addState(state);
 
     } else if (m_selectedLinkName != m_initialLinkName) {
-      ThunderAutoLogger::Info("Set waypoint link to '{}'", m_selectedLinkName);
-      point.setLinkName(m_selectedLinkName);
-      state.currentTrajectoryUpdateSelectedWaypointFromLink();
+      if (m_selectedLinkName.empty()) {
+        ThunderAutoLogger::Info("Remove waypoint link '{}'", m_initialLinkName);
+        point.removeLink();
+      } else {
+        ThunderAutoLogger::Info("Set waypoint link to '{}'", m_selectedLinkName);
+        point.setLinkName(m_selectedLinkName);
+        state.currentTrajectoryUpdateSelectedWaypointFromLink();
+      }
 
       m_history.addState(state);
     }
