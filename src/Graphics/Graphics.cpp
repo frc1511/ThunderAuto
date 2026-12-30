@@ -171,6 +171,7 @@ void Graphics::updateUIScale(double scale) {
   // Editor page sizes
   style.UserSizes[UISIZE_DRAG_POINT_RADIUS] = 5.f;
   style.UserSizes[UISIZE_LINE_THICKNESS] = 2.f;
+  style.UserSizes[UISIZE_AUTO_MODE_STEP_NUMBER_RADIUS] = 8.f;
   // Trajectory Manager page sizes
   // Properties page sizes
   style.UserSizes[UISIZE_PROPERTIES_PAGE_TRAJECTORY_ITEM_LIST_CHILD_WINDOW_START_SIZE_Y] = 200.f;

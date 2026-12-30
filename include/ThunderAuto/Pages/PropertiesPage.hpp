@@ -30,6 +30,9 @@ class PropertiesPage : public Page {
   // branch.
   std::optional<ImRect> m_autoModeDropPreview;
 
+  // Trajectory steps that are displayed in the editor, which are numbered in this order.
+  std::vector<ThunderAutoModeStepPath> m_displayedTrajectorySteps;
+
   // Whether to scroll to the selected step the next time that the steps are drawn.
   bool m_shouldRevealSelectedStep = false;
   bool m_isRevealingSelectedStep = false;

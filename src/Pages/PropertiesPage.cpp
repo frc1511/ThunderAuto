@@ -1055,6 +1055,8 @@ void PropertiesPage::presentAutoModeStepList(ThunderAutoProjectState& state) {
 
     ThunderAutoMode& autoMode = state.currentAutoMode();
 
+    m_displayedTrajectorySteps = EditorPage::GetDisplayedTrajectorySteps(autoMode);
+
     ThunderAutoModeStepTrajectoryBehaviorTreeNode behaviorTree =
         autoMode.getTrajectoryBehaviorTree(state.trajectories);
 
@@ -1130,8 +1132,13 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
 
   ImGuiTreeNodeFlags treeNodeFlags = ImGuiTreeNodeFlags_DrawLinesFull | ImGuiTreeNodeFlags_FramePadding |
                                      ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DefaultOpen;
+
+  // Trajectories that are displayed in the editor have the same number here, instead of a bullet.
+  const auto displayedStepIt = std::ranges::find(m_displayedTrajectorySteps, stepPath);
+  const bool isNumbered = displayedStepIt != m_displayedTrajectorySteps.end();
+
   if (!isBranch) {
-    treeNodeFlags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_Bullet;
+    treeNodeFlags |= ImGuiTreeNodeFlags_Leaf | (isNumbered ? 0 : ImGuiTreeNodeFlags_Bullet);
   }
   if (isStepSelected) {
     treeNodeFlags |= ImGuiTreeNodeFlags_Selected;
@@ -1166,6 +1173,17 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
   pushAutoModeStepRowStyle();
   auto scopedTreeNode = ImGui::Scoped::TreeNodeEx(treeNodeLabel.c_str(), treeNodeFlags);
   popAutoModeStepRowStyle();
+
+  if (isNumbered) {
+    const bool isHighlighted = isStepSelected || (editorState.selectedStepPath &&
+                                                  stepPath.hasParentPath(*editorState.selectedStepPath));
+    const bool isPlaying = (m_editorPage.playingAutoModeStepPath() == stepPath);
+    const ImVec2 center(insertLineStartX + ImGui::GetTreeNodeToLabelSpacing() / 2.f,
+                        (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) / 2.f);
+    EditorPage::DrawAutoModeStepNumber(ImGui::GetWindowDrawList(), center,
+                                       std::distance(m_displayedTrajectorySteps.begin(), displayedStepIt) + 1,
+                                       EditorPage::GetAutoModeTrajectoryStepColor(isHighlighted, isPlaying));
+  }
 
   if (warn) {
     ImGui::PopStyleColor();

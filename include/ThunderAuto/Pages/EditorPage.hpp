@@ -79,7 +79,22 @@ class EditorPage : public Page {
   }
 
   std::unique_ptr<ThunderAutoOutputTrajectory> m_cachedTrajectory;
-  std::vector<std::pair<std::unique_ptr<ThunderAutoOutputTrajectory>, bool>> m_cachedAutoModeTrajectories;
+
+  struct CachedAutoModeTrajectory {
+    std::unique_ptr<ThunderAutoOutputTrajectory> trajectory;
+    ThunderAutoModeStepPath stepPath;
+    bool isActive;
+  };
+
+  std::vector<CachedAutoModeTrajectory> m_cachedAutoModeTrajectories;
+
+  struct AutoModeStepNumber {
+    ThunderAutoModeStepPath stepPath;
+    ImVec2 position;
+  };
+
+  // Where the numbers of trajectory steps were drawn in the last frame.
+  std::vector<AutoModeStepNumber> m_autoModeStepNumbers;
 
   double m_fieldAspectRatio = 1.0;
   std::unique_ptr<Texture> m_fieldTexture;  // null if the image couldn't be loaded
@@ -122,6 +137,30 @@ class EditorPage : public Page {
 
   void present(bool* running) override;
 
+  /**
+   * Get the trajectory steps that are displayed in the editor, in the order that they run. Steps are numbered
+   * by their position in this list, starting with 1.
+   */
+  static std::vector<ThunderAutoModeStepPath> GetDisplayedTrajectorySteps(const ThunderAutoMode& autoMode);
+
+  /**
+   * Get the trajectory step that is currently being played back.
+   */
+  std::optional<ThunderAutoModeStepPath> playingAutoModeStepPath() const;
+
+  static ImU32 GetAutoModeTrajectoryStepColor(bool isSelected, bool isPlaying);
+
+  /**
+   * Draw the number of a trajectory step.
+   *
+   * @param direction The direction that the trajectory is going at that position, or zero to not show it.
+   */
+  static void DrawAutoModeStepNumber(ImDrawList* drawList,
+                                     ImVec2 center,
+                                     size_t number,
+                                     ImU32 color,
+                                     ImVec2 direction = ImVec2(0.f, 0.f));
+
   struct TrajectoryEditorOptions {
     bool showTangents = true;
     bool showRotations = true;
@@ -138,6 +177,7 @@ class EditorPage : public Page {
   void invalidateCachedTrajectories() noexcept {
     m_cachedTrajectory.reset();
     m_cachedAutoModeTrajectories.clear();
+    m_autoModeStepNumbers.clear();
   }
 
  private:
@@ -217,6 +257,16 @@ class EditorPage : public Page {
                                      bool isActive,
                                      ThunderAutoProjectState& state,
                                      ImRect bb);
+
+  void presentAutoModeStepNumbers(ThunderAutoProjectState& state, ImRect bb);
+
+  void drawAutoModeTrajectory(const ThunderAutoOutputTrajectory& trajectory, ImU32 color, ImRect bb);
+
+  /**
+   * Find the active trajectory at the current playback time, and the time when it starts. Returns null if
+   * there isn't one.
+   */
+  const CachedAutoModeTrajectory* findPlayingAutoModeTrajectory(wpi::units::second_t& startTime) const;
 
   void presentAutoModeRobotPreview(ImRect bb);
 

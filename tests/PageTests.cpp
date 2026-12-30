@@ -11,6 +11,7 @@
 #include <imgui_internal.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <set>
 
 using Catch::Matchers::WithinAbs;
 
@@ -441,4 +442,122 @@ TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.AddsAndDeletesCases",
   runFrames(2);
   CHECK(steps() == "A, First, B, Switch{0:  | }");
   CHECK(selectedStep() == "");
+}
+
+TEST_CASE("EditorPage.NumbersDisplayedTrajectorySteps", "[EditorPage]") {
+  auto trajectory = [] { return MakeAutoModeStep(ThunderAutoModeStepType::TRAJECTORY, "Trajectory"); };
+
+  auto boolStep = std::make_unique<ThunderAutoModeBoolBranchStep>();
+  boolStep->trueBranch.push_back(trajectory());
+  boolStep->trueBranch.push_back(trajectory());
+  boolStep->elseBranch.push_back(trajectory());
+  ThunderAutoModeBoolBranchStep& boolBranches = *boolStep;
+
+  auto switchStep = std::make_unique<ThunderAutoModeSwitchBranchStep>();
+  switchStep->caseBranches[4].push_back(trajectory());
+  switchStep->caseBranches[4].push_back(std::move(boolStep));
+  ThunderAutoModeSwitchBranchStep& switchBranches = *switchStep;
+
+  ThunderAutoMode autoMode;
+  autoMode.steps.push_back(trajectory());
+  autoMode.steps.push_back(MakeAutoModeStep(ThunderAutoModeStepType::ACTION, "Action"));
+  autoMode.steps.push_back(std::move(switchStep));
+  autoMode.steps.push_back(trajectory());
+
+  auto numberedSteps = [&]() {
+    std::vector<std::string> steps;
+    for (const ThunderAutoModeStepPath& path : EditorPage::GetDisplayedTrajectorySteps(autoMode)) {
+      steps.push_back(ThunderAutoModeStepPathToString(path));
+    }
+    return steps;
+  };
+  using Steps = std::vector<std::string>;
+
+  CHECK(numberedSteps() == Steps{"/0", "/3"});
+
+  switchBranches.editorDisplayDefaultBranch = false;
+  switchBranches.editorDisplayCaseBranch = 4;
+  CHECK(numberedSteps() == Steps{"/0", "/2.case4/0", "/2.case4/1.true/0", "/2.case4/1.true/1", "/3"});
+
+  boolBranches.editorDisplayTrueBranch = false;
+  CHECK(numberedSteps() == Steps{"/0", "/2.case4/0", "/2.case4/1.false/0", "/3"});
+}
+
+/**
+ * Presents the Editor page with an auto mode that drives back and forth the same way three times.
+ */
+class OverlappingTrajectoriesTestFixture : public PageTestFixture {
+ protected:
+  EditorPage page{history};
+
+  OverlappingTrajectoriesTestFixture() {
+    using Waypoint = ThunderAutoTrajectorySkeletonWaypoint;
+    const Waypoint::HeadingWeights weights(1.0, 1.0);
+    const Point2d start(3_m, 4_m), end(12_m, 4_m);
+
+    ThunderAutoProjectState state;
+    state.trajectories["Out"] = ThunderAutoTrajectorySkeleton(
+        {Waypoint(start, 0_deg, weights), Waypoint(end, 0_deg, weights)}, 0_deg, 0_deg);
+    state.trajectories["Back"] = ThunderAutoTrajectorySkeleton(
+        {Waypoint(end, 180_deg, weights), Waypoint(start, 180_deg, weights)}, 0_deg, 0_deg);
+
+    auto& steps = state.autoModes["Auto"].steps;
+    for (int i = 0; i < 3; i++) {
+      steps.push_back(MakeAutoModeStep(ThunderAutoModeStepType::TRAJECTORY, "Out"));
+      steps.push_back(MakeAutoModeStep(ThunderAutoModeStepType::TRAJECTORY, "Back"));
+    }
+
+    state.editorState.view = ThunderAutoEditorState::View::AUTO_MODE;
+    state.editorState.autoModeEditorState.currentAutoModeName = "Auto";
+
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.UserSizes[UISIZE_EDITOR_PAGE_START_WIDTH] = 1000.f;
+    style.UserSizes[UISIZE_EDITOR_PAGE_START_HEIGHT] = 700.f;
+
+    page.setupField(settings);
+    open(page, state);
+  }
+};
+
+TEST_CASE_METHOD(OverlappingTrajectoriesTestFixture,
+                 "EditorPage.SelectsOverlappingTrajectories",
+                 "[EditorPage]") {
+  // Click everywhere that a step can be selected.
+  std::set<size_t> selectedSteps;
+  moveMouseOverWindowUntil("Editor", [&]() {
+    if (ImGui::GetMouseCursor() == ImGuiMouseCursor_Hand) {
+      ImGuiIO& io = ImGui::GetIO();
+      io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+      runFrames();
+      io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+      runFrames(40);  // Long enough to not be a double click.
+
+      const auto path = history.currentState().editorState.autoModeEditorState.selectedStepPath;
+      REQUIRE(path.has_value());
+      selectedSteps.insert(path->stepIndex());
+    }
+    return false;
+  });
+
+  CHECK(selectedSteps == std::set<size_t>{0, 1, 2, 3, 4, 5});
+  CHECK(history.currentState().editorState.view == ThunderAutoEditorState::View::AUTO_MODE);
+}
+
+TEST_CASE_METHOD(OverlappingTrajectoriesTestFixture, "EditorPage.PlaysStepsInOrder", "[EditorPage]") {
+  runFrames(2);
+  CHECK_FALSE(page.playingAutoModeStepPath().has_value());
+
+  click({"Editor", {ICON_LC_PLAY}});
+
+  // Until playback starts over
+  std::vector<size_t> playedSteps;
+  for (int i = 0; i < 10000 && playedSteps.size() < 7; i++) {
+    const auto path = page.playingAutoModeStepPath();
+    REQUIRE(path.has_value());
+    if (playedSteps.empty() || playedSteps.back() != path->stepIndex()) {
+      playedSteps.push_back(path->stepIndex());
+    }
+    runFrames();
+  }
+  CHECK(playedSteps == std::vector<size_t>{0, 1, 2, 3, 4, 5, 0});
 }

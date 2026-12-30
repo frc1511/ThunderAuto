@@ -3,6 +3,7 @@
 #include <ThunderAuto/Input.hpp>
 #include <ThunderAuto/Types.hpp>
 #include <ThunderAuto/ColorPalette.hpp>
+#include <ThunderAuto/FontLibrary.hpp>
 #include <ThunderLibCore/Math.hpp>
 #include <IconsLucide.h>
 #include <stb_image.h>
@@ -36,6 +37,7 @@ static const ImU32 kFieldImageTint = IM_COL32(170, 170, 170, 255);
 
 static const ImU32 kAutoModeTrajectoryStepColor = ThunderAutoColorPalette::kBlueMid;
 static const ImU32 kAutoModeTrajectoryStepColorSelected = ThunderAutoColorPalette::kBlueHigh;
+static const ImU32 kAutoModeTrajectoryStepColorPlaying = ThunderAutoColorPalette::kGreenHigh;
 static const ImU32 kAutoModeTrajectoryStepColorNotActive = IM_COL32(64, 64, 64, 255);
 
 ImVec2 EditorPage::ToScreenCoordinate(const Point2d& fieldCoordinate,
@@ -1213,6 +1215,7 @@ void EditorPage::presentAutoModeEditor(ThunderAutoProjectState& state, ImRect bb
     }
   }
 
+  presentAutoModeStepNumbers(state, bb);
   presentAutoModeRobotPreview(bb);
 }
 
@@ -1344,35 +1347,36 @@ bool EditorPage::presentAutoModeTrajectoryStep(const ThunderAutoModeStepPath& pa
   if (trajectoryIndex >= m_cachedAutoModeTrajectories.size()) {
     trajectoryIndex = m_cachedAutoModeTrajectories.size();
     m_cachedAutoModeTrajectories.emplace_back(
-        BuildThunderAutoOutputTrajectory(skeleton, kPreviewOutputTrajectorySettings), isActive);
+        BuildThunderAutoOutputTrajectory(skeleton, kPreviewOutputTrajectorySettings), path, isActive);
   }
 
-  const ThunderAutoOutputTrajectory& trajectory = *m_cachedAutoModeTrajectories.at(trajectoryIndex++).first;
+  const ThunderAutoOutputTrajectory& trajectory =
+      *m_cachedAutoModeTrajectories.at(trajectoryIndex++).trajectory;
 
   std::span<const ThunderAutoOutputTrajectoryPoint> points = trajectory.points;
 
   ImDrawList* drawList = ImGui::GetWindowDrawList();
-  ImU32 trajectoryColor =
-      isStepSelected ? kAutoModeTrajectoryStepColorSelected : kAutoModeTrajectoryStepColor;
-  if (!isActive) {
-    trajectoryColor = kAutoModeTrajectoryStepColorNotActive;
-  }
+  const ImU32 trajectoryColor =
+      isActive ? GetAutoModeTrajectoryStepColor(isStepSelected, playingAutoModeStepPath() == path)
+               : kAutoModeTrajectoryStepColorNotActive;
 
-  auto startPointIt = points.begin();
-  auto endPointIt = std::next(startPointIt);
+  drawAutoModeTrajectory(trajectory, trajectoryColor, bb);
 
-  bool isHoveringTrajectory = false;
+  // The numbers are on top of the trajectories, so they can be used to select one of multiple trajectories
+  // that overlap.
+  const float numberRadius = GET_UISIZE(AUTO_MODE_STEP_NUMBER_RADIUS);
+  const auto hoveredNumberIt = std::ranges::find_if(m_autoModeStepNumbers, [&](const AutoModeStepNumber& n) {
+    return ImLengthSqr(ImGui::GetMousePos() - n.position) <= numberRadius * numberRadius;
+  });
+  const bool isHoveringNumber = hoveredNumberIt != m_autoModeStepNumbers.end();
 
-  for (; endPointIt != points.end(); ++startPointIt, ++endPointIt) {
-    const ImVec2 startPointCoordinate =
-        ToScreenCoordinate(startPointIt->position, m_settings->fieldImage, bb);
-    const ImVec2 endPointCoordinate = ToScreenCoordinate(endPointIt->position, m_settings->fieldImage, bb);
+  bool isHoveringTrajectory = isHoveringNumber && hoveredNumberIt->stepPath == path;
 
-    drawList->AddLine(startPointCoordinate, endPointCoordinate, trajectoryColor, GET_UISIZE(LINE_THICKNESS));
-
-    if (!isHoveringTrajectory) {
-      isHoveringTrajectory = IsMouseHoveringPoint(startPointIt->position, bb);
-    }
+  if (!isHoveringNumber) {
+    isHoveringTrajectory = std::any_of(points.begin(), std::prev(points.end()),
+                                       [&](const ThunderAutoOutputTrajectoryPoint& point) {
+                                         return IsMouseHoveringPoint(point.position, bb);
+                                       });
   }
 
   float positionPointRadius = GET_UISIZE(DRAG_POINT_RADIUS) / 1.5f;
@@ -1422,37 +1426,228 @@ bool EditorPage::presentAutoModeTrajectoryStep(const ThunderAutoModeStepPath& pa
   return false;
 }
 
-void EditorPage::presentAutoModeRobotPreview(ImRect bb) {
+static void FindDisplayedTrajectorySteps(const ThunderAutoModeStepDirectoryPath& directoryPath,
+                                         const ThunderAutoMode::StepDirectory& steps,
+                                         std::vector<ThunderAutoModeStepPath>& trajectorySteps) {
+  int stepIndex = 0;
+  for (const std::unique_ptr<ThunderAutoModeStep>& step : steps) {
+    const ThunderAutoModeStepPath path = directoryPath.step(stepIndex++);
+
+    switch (step->type()) {
+      using enum ThunderAutoModeStepType;
+      case ACTION:
+        break;
+      case TRAJECTORY:
+        trajectorySteps.push_back(path);
+        break;
+      case BRANCH_BOOL: {
+        const auto& branchStep = static_cast<const ThunderAutoModeBoolBranchStep&>(*step);
+        const bool condition = branchStep.editorDisplayTrueBranch;
+        FindDisplayedTrajectorySteps(path.boolBranch(condition),
+                                     condition ? branchStep.trueBranch : branchStep.elseBranch,
+                                     trajectorySteps);
+        break;
+      }
+      case BRANCH_SWITCH: {
+        const auto& branchStep = static_cast<const ThunderAutoModeSwitchBranchStep&>(*step);
+        if (branchStep.editorDisplayDefaultBranch) {
+          FindDisplayedTrajectorySteps(path.switchBranchDefault(), branchStep.defaultBranch, trajectorySteps);
+        } else if (auto caseIt = branchStep.caseBranches.find(branchStep.editorDisplayCaseBranch);
+                   caseIt != branchStep.caseBranches.end()) {
+          FindDisplayedTrajectorySteps(path.switchBranchCase(caseIt->first), caseIt->second, trajectorySteps);
+        }
+        break;
+      }
+      default:
+        ThunderAutoUnreachable("Invalid auto mode step type");
+    }
+  }
+}
+
+std::vector<ThunderAutoModeStepPath> EditorPage::GetDisplayedTrajectorySteps(
+    const ThunderAutoMode& autoMode) {
+  std::vector<ThunderAutoModeStepPath> trajectorySteps;
+  FindDisplayedTrajectorySteps(ThunderAutoModeStepDirectoryPath{}, autoMode.steps, trajectorySteps);
+  return trajectorySteps;
+}
+
+ImU32 EditorPage::GetAutoModeTrajectoryStepColor(bool isSelected, bool isPlaying) {
+  if (isPlaying) {
+    return kAutoModeTrajectoryStepColorPlaying;
+  }
+  return isSelected ? kAutoModeTrajectoryStepColorSelected : kAutoModeTrajectoryStepColor;
+}
+
+void EditorPage::DrawAutoModeStepNumber(ImDrawList* drawList,
+                                        ImVec2 center,
+                                        size_t number,
+                                        ImU32 color,
+                                        ImVec2 direction) {
+  const std::string text = std::to_string(number);
+  ImFont* font = FontLibrary::get().boldFont;
+
+  float radius = GET_UISIZE(AUTO_MODE_STEP_NUMBER_RADIUS);
+  const float fontSize = radius * 1.5f;
+  const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.f, text.c_str());
+  radius = std::max(radius, textSize.x * 0.65f);
+
+  // Point in the direction of the trajectory.
+  if (const float length = std::sqrt(ImLengthSqr(direction)); length > 0.f) {
+    const ImVec2 forward = direction / length;
+    const ImVec2 side(-forward.y, forward.x);
+    const ImVec2 base = center + forward * radius * 0.7f;
+    drawList->AddTriangleFilled(center + forward * radius * 1.7f, base + side * radius * 0.7f,
+                                base - side * radius * 0.7f, color);
+  }
+
+  drawList->AddCircleFilled(center, radius, color);
+  drawList->AddText(font, fontSize, center - textSize / 2.f, ThunderAutoColorPalette::kWhite, text.c_str());
+}
+
+/**
+ * Find the position at some fraction (0 to 1) of the length of a trajectory.
+ */
+static Point2d FindPositionAtFraction(const ThunderAutoOutputTrajectory& trajectory, double fraction) {
+  const std::vector<ThunderAutoOutputTrajectoryPoint>& points = trajectory.points;
+  const auto pointIt = std::ranges::lower_bound(points, points.back().distance * fraction, {},
+                                                &ThunderAutoOutputTrajectoryPoint::distance);
+  return pointIt != points.end() ? pointIt->position : points.back().position;
+}
+
+void EditorPage::presentAutoModeStepNumbers(ThunderAutoProjectState& state, ImRect bb) {
+  m_autoModeStepNumbers.clear();
+
+  const std::vector<ThunderAutoModeStepPath> steps = GetDisplayedTrajectorySteps(state.currentAutoMode());
+  const std::optional<ThunderAutoModeStepPath>& selectedStepPath =
+      state.editorState.autoModeEditorState.selectedStepPath;
+  const std::optional<ThunderAutoModeStepPath> playingStepPath = playingAutoModeStepPath();
+
   ImDrawList* drawList = ImGui::GetWindowDrawList();
 
-  ThunderAutoOutputTrajectory* trajectory = nullptr;
-  ThunderAutoOutputTrajectory* lastTrajectory = nullptr;
-  wpi::units::second_t accumulatedTime = 0.0_s;
-  for (const auto& [cachedTrajectory, isActive] : m_cachedAutoModeTrajectories) {
-    if (!isActive || !cachedTrajectory) {
+  auto isSelected = [&](const ThunderAutoModeStepPath& stepPath) {
+    return selectedStepPath && (stepPath == *selectedStepPath || stepPath.hasParentPath(*selectedStepPath));
+  };
+
+  // Draw highlighted trajectories again, because others that overlap might have been drawn on top. The one
+  // that is playing goes last.
+  for (const bool drawPlaying : {false, true}) {
+    for (const CachedAutoModeTrajectory& cachedTrajectory : m_cachedAutoModeTrajectories) {
+      const bool isPlaying = playingStepPath == cachedTrajectory.stepPath;
+      if (cachedTrajectory.isActive && isPlaying == drawPlaying &&
+          (isPlaying || isSelected(cachedTrajectory.stepPath))) {
+        drawAutoModeTrajectory(*cachedTrajectory.trajectory, GetAutoModeTrajectoryStepColor(true, isPlaying),
+                               bb);
+      }
+    }
+  }
+
+  const float minSeparation = GET_UISIZE(AUTO_MODE_STEP_NUMBER_RADIUS) * 3.f;
+
+  auto isCovered = [&](ImVec2 position) {
+    return std::ranges::any_of(m_autoModeStepNumbers, [&](const AutoModeStepNumber& n) {
+      return ImLengthSqr(n.position - position) < minSeparation * minSeparation;
+    });
+  };
+
+  for (const CachedAutoModeTrajectory& cachedTrajectory : m_cachedAutoModeTrajectories) {
+    const ThunderAutoModeStepPath& stepPath = cachedTrajectory.stepPath;
+    const auto stepIt = std::ranges::find(steps, stepPath);
+    if (!cachedTrajectory.isActive || stepIt == steps.end()) {
       continue;
     }
 
-    lastTrajectory = cachedTrajectory.get();
+    auto positionAt = [&](double fraction) {
+      return ToScreenCoordinate(FindPositionAtFraction(*cachedTrajectory.trajectory, fraction),
+                                m_settings->fieldImage, bb);
+    };
 
-    if (m_playbackTime < accumulatedTime + cachedTrajectory->totalTime) {
-      trajectory = cachedTrajectory.get();
+    auto directionAt = [&](double fraction) {
+      return positionAt(fraction + 0.02) - positionAt(fraction - 0.02);
+    };
+
+    // Find somewhere that isn't covered by another number, since trajectories often overlap. If there's no
+    // space on the trajectory, then put the number next to it.
+    auto findPosition = [&]() -> std::pair<ImVec2, ImVec2> {
+      // The first one isn't in the middle, so that driving somewhere and back the same way puts the numbers
+      // in different places.
+      static constexpr double kFractions[] = {0.35, 0.5, 0.65, 0.2, 0.8};
+
+      for (float offset = 0.f;; offset += minSeparation) {
+        for (const double fraction : kFractions) {
+          const ImVec2 direction = directionAt(fraction);
+          const float length = std::sqrt(ImLengthSqr(direction));
+          const ImVec2 side = length > 0.f ? ImVec2(-direction.y, direction.x) / length : ImVec2(0.f, 1.f);
+
+          for (const float sign : {1.f, -1.f}) {
+            const ImVec2 position = positionAt(fraction) + side * offset * sign;
+            if (!isCovered(position)) {
+              return {position, direction};
+            }
+          }
+        }
+      }
+    };
+    const auto [position, direction] = findPosition();
+
+    DrawAutoModeStepNumber(drawList, position, std::distance(steps.begin(), stepIt) + 1,
+                           GetAutoModeTrajectoryStepColor(isSelected(stepPath), playingStepPath == stepPath),
+                           direction);
+
+    m_autoModeStepNumbers.emplace_back(stepPath, position);
+  }
+}
+
+void EditorPage::drawAutoModeTrajectory(const ThunderAutoOutputTrajectory& trajectory,
+                                        ImU32 color,
+                                        ImRect bb) {
+  ImDrawList* drawList = ImGui::GetWindowDrawList();
+
+  std::span<const ThunderAutoOutputTrajectoryPoint> points = trajectory.points;
+  for (size_t i = 1; i < points.size(); i++) {
+    drawList->AddLine(ToScreenCoordinate(points[i - 1].position, m_settings->fieldImage, bb),
+                      ToScreenCoordinate(points[i].position, m_settings->fieldImage, bb), color,
+                      GET_UISIZE(LINE_THICKNESS));
+  }
+}
+
+const EditorPage::CachedAutoModeTrajectory* EditorPage::findPlayingAutoModeTrajectory(
+    wpi::units::second_t& startTime) const {
+  const CachedAutoModeTrajectory* lastTrajectory = nullptr;
+  wpi::units::second_t endTime = 0.0_s;
+  for (const CachedAutoModeTrajectory& cachedTrajectory : m_cachedAutoModeTrajectories) {
+    if (!cachedTrajectory.isActive) {
+      continue;
+    }
+
+    lastTrajectory = &cachedTrajectory;
+    startTime = endTime;
+    endTime += cachedTrajectory.trajectory->totalTime;
+    if (m_playbackTime < endTime) {
       break;
     }
-    accumulatedTime += cachedTrajectory->totalTime;
   }
+  return lastTrajectory;
+}
 
-  if (!trajectory) {
-    if (!lastTrajectory) {
-      return;
-    }
+std::optional<ThunderAutoModeStepPath> EditorPage::playingAutoModeStepPath() const {
+  if (!m_isPlaying && m_playbackTime <= 0.0_s) {
+    return std::nullopt;
+  }
+  wpi::units::second_t startTime = 0.0_s;
+  const CachedAutoModeTrajectory* cachedTrajectory = findPlayingAutoModeTrajectory(startTime);
+  return cachedTrajectory ? std::make_optional(cachedTrajectory->stepPath) : std::nullopt;
+}
 
-    trajectory = lastTrajectory;
+void EditorPage::presentAutoModeRobotPreview(ImRect bb) {
+  wpi::units::second_t accumulatedTime = 0.0_s;
+  const CachedAutoModeTrajectory* cachedTrajectory = findPlayingAutoModeTrajectory(accumulatedTime);
+  if (!cachedTrajectory) {
+    return;
   }
 
   // Find closest time.
 
-  std::span<const ThunderAutoOutputTrajectoryPoint> points = trajectory->points;
+  std::span<const ThunderAutoOutputTrajectoryPoint> points = cachedTrajectory->trajectory->points;
 
   auto lowerIt = std::lower_bound(points.begin(), points.end(), m_playbackTime - accumulatedTime,
                                   [](const ThunderAutoOutputTrajectoryPoint& point,
@@ -1509,9 +1704,9 @@ void EditorPage::presentPlaybackSlider(const ThunderAutoProjectState& state) {
       }
       break;
     case AUTO_MODE:
-      for (const auto& [cachedTrajectory, isActive] : m_cachedAutoModeTrajectories) {
-        if (cachedTrajectory && isActive) {
-          totalTime += cachedTrajectory->totalTime;
+      for (const CachedAutoModeTrajectory& cachedTrajectory : m_cachedAutoModeTrajectories) {
+        if (cachedTrajectory.isActive) {
+          totalTime += cachedTrajectory.trajectory->totalTime;
         }
       }
       break;
