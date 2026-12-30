@@ -152,11 +152,8 @@ TEST_CASE_METHOD(AppTestFixture, "App.FailedAutoSaveDoesNotBlockApp", "[App]") {
 TEST_CASE_METHOD(AppTestFixture, "App.AddsNewActionToGroup", "[App]") {
   openProject();
 
-  // Expand the group, then choose "+ New Action" from the list of actions to add.
-  click({"Actions", {"Group"}});
-  click({"Actions", {"Group", "Actions", "+ Add Action"}});
-  click({"##Popup", {"##Group Add Action Combo"}});
-  click({"##Combo_", {"+ New Action"}});
+  click({"Actions List", {"Group", ICON_LC_PLUS}});
+  click({"##Popup", {"+ New Action"}});
   REQUIRE(isWindowOpen("New Action"));
 
   SECTION("Create") {

@@ -1,6 +1,7 @@
 #include <ThunderAuto/Pages/PropertiesPage.hpp>
 
 #include <ThunderAuto/AutoModeProblems.hpp>
+#include <ThunderAuto/ImGuiListRow.hpp>
 #include <ThunderAuto/ImGuiScopedField.hpp>
 #include <ThunderAuto/FontLibrary.hpp>
 #include <ThunderAuto/ColorPalette.hpp>
@@ -12,6 +13,7 @@
 #include <imgui_internal.h>
 #include <spdlog/fmt/fmt.h>
 #include <spdlog/fmt/ranges.h>
+#include <algorithm>
 #include <limits>
 
 static const ImU32 kWarningTextColor = IM_COL32(255, 242, 0, 255);
@@ -20,6 +22,9 @@ static const float kFieldPositionSliderSpeed = 0.1f;
 static const float kAngleSliderSpeed = 1.f;
 static const float kVelocitySliderSpeed = 0.025f;
 static const float kTrajectoryPositionSliderSpeed = 0.025f;
+
+static const char* const kWeightTooltip =
+    "How far the trajectory follows the heading of this point before it curves toward the next one";
 
 void PropertiesPage::present(bool* running) {
   m_event = Event::NONE;
@@ -60,313 +65,145 @@ void PropertiesPage::presentTrajectoryProperties(ThunderAutoProjectState& state)
   presentTrajectorySpeedConstraintProperties(state);
 }
 
+static ThunderAutoTrajectoryEditorState::TrajectorySelection GetTrajectorySelection(
+    PropertiesPage::TrajectoryItemType type) {
+  switch (type) {
+    using enum PropertiesPage::TrajectoryItemType;
+    using enum ThunderAutoTrajectoryEditorState::TrajectorySelection;
+    case POINTS:
+      return WAYPOINT;
+    case ROTATIONS:
+      return ROTATION;
+    case ACTIONS:
+      return ACTION;
+    default:
+      ThunderAutoUnreachable("Invalid trajectory item type");
+  }
+}
+
+static std::string GetTrajectoryPointName(const ThunderAutoTrajectorySkeleton& skeleton, size_t index) {
+  if (index == 0) {
+    return "Start";
+  }
+  if (index == skeleton.numPoints() - 1) {
+    return "End";
+  }
+  return skeleton.getPoint(index).isStopped() ? "Stop" : "";
+}
+
+std::vector<PropertiesPage::TrajectoryItem> PropertiesPage::GetTrajectoryItems(
+    const ThunderAutoTrajectorySkeleton& skeleton,
+    TrajectoryItemType type) {
+  std::vector<TrajectoryItem> items;
+
+  // Points are also listed as rotations and actions if they have any.
+  size_t pointIndex = 0;
+  for (const ThunderAutoTrajectorySkeletonWaypoint& point : skeleton) {
+    const bool isFirst = (pointIndex == 0), isLast = (pointIndex == skeleton.numPoints() - 1);
+
+    TrajectoryItem item{
+        .selection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT,
+        .selectionIndex = pointIndex,
+        .position = static_cast<double>(pointIndex),
+        .pointName = GetTrajectoryPointName(skeleton, pointIndex),
+        .isLocked = point.isEditorLocked(),
+    };
+    pointIndex++;
+
+    const std::string& behaviorLinkName = isFirst  ? skeleton.startBehaviorLinkName()
+                                          : isLast ? skeleton.endBehaviorLinkName()
+                                                   : std::string();
+
+    if (type == TrajectoryItemType::POINTS) {
+      item.text = fmt::format("{:.2f} m, {:.2f} m", point.position().x(), point.position().y());
+      item.linkName = point.linkName();
+      if (!behaviorLinkName.empty()) {
+        item.linkName += (item.linkName.empty() ? "" : ", ") + behaviorLinkName;
+      }
+
+    } else if (type == TrajectoryItemType::ROTATIONS) {
+      if (!isFirst && !isLast && !point.isStopped()) {
+        continue;
+      }
+      const CanonicalAngle rotation = isFirst  ? skeleton.startRotation()
+                                      : isLast ? skeleton.endRotation()
+                                               : point.stopRotation();
+      item.text = fmt::format("{:.0f}°", rotation.degrees().value());
+      item.linkName = behaviorLinkName;
+
+    } else {
+      item.text = isFirst ? skeleton.startAction() : isLast ? skeleton.endAction() : point.stopAction();
+      if (item.text.empty() || (!isFirst && !isLast && !point.isStopped())) {
+        continue;
+      }
+    }
+    items.push_back(std::move(item));
+  }
+
+  size_t index = 0;
+  if (type == TrajectoryItemType::ROTATIONS) {
+    for (const auto& [position, rotation] : skeleton.rotations()) {
+      items.push_back({.selection = ThunderAutoTrajectoryEditorState::TrajectorySelection::ROTATION,
+                       .selectionIndex = index++,
+                       .position = static_cast<double>(position),
+                       .text = fmt::format("{:.0f}°", rotation.angle.degrees().value()),
+                       .isLocked = rotation.editorLocked});
+    }
+  } else if (type == TrajectoryItemType::ACTIONS) {
+    for (const auto& [position, action] : skeleton.actions()) {
+      items.push_back({.selection = ThunderAutoTrajectoryEditorState::TrajectorySelection::ACTION,
+                       .selectionIndex = index++,
+                       .position = static_cast<double>(position),
+                       .text = action.action,
+                       .isLocked = action.editorLocked});
+    }
+  }
+
+  std::ranges::stable_sort(items, {}, &TrajectoryItem::position);
+  return items;
+}
+
 void PropertiesPage::presentTrajectoryItemList(ThunderAutoProjectState& state) {
-  presentSeparatorText("Trajectory Items");
+  const ThunderAutoTrajectoryEditorState& editorState = state.editorState.trajectoryEditorState;
+  const ThunderAutoTrajectorySkeleton& skeleton = state.currentTrajectory();
+
+  presentSeparatorText(editorState.currentTrajectoryName.c_str());
 
   auto scopedID = ImGui::Scoped::ID("Trajectory Items List");
 
+  auto isSelected = [&](const TrajectoryItem& item) {
+    return item.selection == editorState.trajectorySelection &&
+           item.selectionIndex == editorState.selectionIndex;
+  };
+
+  using enum TrajectoryItemType;
+
+  // If something else is selected in the editor, then make sure that it's visible here.
+  std::optional<TrajectoryItemType> typeToShow;
+  m_isRevealingTrajectoryItem = !(m_lastTrajectoryEditorState == editorState);
+  if (m_isRevealingTrajectoryItem) {
+    if (std::ranges::none_of(GetTrajectoryItems(skeleton, m_trajectoryItemType), isSelected)) {
+      for (const TrajectoryItemType type : {POINTS, ROTATIONS, ACTIONS}) {
+        if (type != m_trajectoryItemType && GetTrajectorySelection(type) == editorState.trajectorySelection) {
+          typeToShow = type;
+        }
+      }
+    }
+    if (!typeToShow) {
+      // Otherwise, the item is revealed once its tab is visible.
+      m_lastTrajectoryEditorState = editorState;
+    }
+  }
+
   if (auto scopedTabBar = ImGui::Scoped::TabBar("TrajectoryItems")) {
-    const char* const childWindowName = "Trajectory Items Child Window";
-
-    ThunderAutoTrajectoryEditorState& editorState = state.editorState.trajectoryEditorState;
-    ThunderAutoTrajectorySkeleton& skeleton = state.currentTrajectory();
-
-    // Don't push id on tabs so that child window is the same for all tabs (user can change the size of one,
-    // changes it for all).
-
-    if (auto scopedTabItem = ImGui::Scoped::TabItem("Points", nullptr, ImGuiTabItemFlags_NoPushId)) {
-      auto scopedChildWindow = ImGui::Scoped::ChildWindow(
-          childWindowName,
-          ImVec2(0.f, GET_UISIZE(PROPERTIES_PAGE_TRAJECTORY_ITEM_LIST_CHILD_WINDOW_START_SIZE_Y)),
-          ImGuiChildFlags_ResizeY | ImGuiChildFlags_Borders);
-      auto scopedPadding =
-          ImGui::Scoped::StyleVarY(ImGuiStyleVar_ItemSpacing, GET_UISIZE(SELECTABLE_LIST_ITEM_SPACING_Y));
-
-      size_t pointIndex = 0;
-      for (auto pointIt = skeleton.begin(); pointIt != skeleton.end(); pointIt++, pointIndex++) {
-        auto scopedID = ImGui::Scoped::ID(pointIndex);
-
-        std::string selectableTitle = fmt::format("{}:    ({:.2f} m, {:.2f} m)", pointIndex,
-                                                  pointIt->position().x(), pointIt->position().y());
-
-        const bool isPointLinked = pointIt->isLinked();
-
-        if (isPointLinked) {
-          selectableTitle += fmt::format("  {}  {}", ICON_LC_ARROW_RIGHT, pointIt->linkName());
-        }
-        if (pointIndex == 0 && skeleton.hasStartBehaviorLink()) {
-          selectableTitle +=
-              fmt::format("  {}  {}", ICON_LC_ARROW_RIGHT_TO_LINE, skeleton.startBehaviorLinkName());
-        } else if (pointIndex == skeleton.numPoints() - 1 && skeleton.hasEndBehaviorLink()) {
-          selectableTitle +=
-              fmt::format("  {}  {}", ICON_LC_ARROW_RIGHT_TO_LINE, skeleton.endBehaviorLinkName());
-        }
-
-        const bool isPointSelected = (editorState.trajectorySelection ==
-                                      ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT) &&
-                                     (editorState.selectionIndex == pointIndex);
-
-        if (ImGui::Selectable(selectableTitle.c_str(), isPointSelected, ImGuiSelectableFlags_AllowOverlap)) {
-          editorState.trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT;
-          editorState.selectionIndex = pointIndex;
-          m_history.addState(state, false);
-        }
-
-        const bool isPointLocked = pointIt->isEditorLocked();
-
-        // Right-click the point.
-        if (auto scopedContextMenu = ImGui::Scoped::PopupContextItem()) {
-          if (!isPointSelected) {
-            editorState.trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT;
-            editorState.selectionIndex = pointIndex;
-            m_history.addState(state, false);
-          }
-
-          {
-            auto scopedDisabled = ImGui::Scoped::Disabled(skeleton.numPoints() <= 2);
-
-            if (ImGui::MenuItem(ICON_LC_TRASH "  Delete Point")) {
-              state.currentTrajectoryDeleteSelectedItem();
-              m_history.addState(state);
-              break;
-            }
-          }
-
-          if (isPointLinked) {
-            if (ImGui::MenuItem(ICON_LC_LINK "  Edit Link")) {
-              m_event = Event::TRAJECTORY_POINT_LINK;
-            }
-            if (ImGui::MenuItem(ICON_LC_UNLINK "  Remove Link")) {
-              pointIt->removeLink();
-              m_history.addState(state);
-            }
-          } else {
-            if (ImGui::MenuItem(ICON_LC_LINK "  Link")) {
-              m_event = Event::TRAJECTORY_POINT_LINK;
-            }
-          }
-
-          const char* lockedMenuItemText =
-              isPointLocked ? ICON_LC_LOCK_OPEN "  Unlock in Editor" : ICON_LC_LOCK "  Lock in Editor";
-          if (ImGui::MenuItem(lockedMenuItemText)) {
-            state.currentTrajectoryToggleEditorLockedForSelectedItem();
-            m_history.addState(state);
-          }
-        }
-
-        if (isPointLocked) {
-          ImGui::SameLine();
-
-          const ImGuiStyle& style = ImGui::GetStyle();
-          const float lockedButtonWidthNeeded = ImGui::CalcTextSize(ICON_LC_LOCK).x + style.ItemSpacing.x;
-          const float lockedButtonCursorOffset = ImGui::GetContentRegionAvail().x - lockedButtonWidthNeeded;
-          if (lockedButtonCursorOffset > 0) {
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + lockedButtonCursorOffset);
-          }
-
-          auto scopedButtonColor = ImGui::Scoped::StyleColor(ImGuiCol_Button, 0);
-          auto scopedButtonHoveredColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonHovered, 0);
-          auto scopedButtonActiveColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonActive, 0);
-
-          if (ImGui::SmallButton(ICON_LC_LOCK)) {
-            if (!isPointSelected) {
-              editorState.trajectorySelection =
-                  ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT;
-              editorState.selectionIndex = pointIndex;
-              m_history.addState(state, false);
-            }
-
-            state.currentTrajectoryToggleEditorLockedForSelectedItem();
-            m_history.addState(state);
-          }
-          if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-            ImGui::SetTooltip("Unlock in Editor");
-          }
-        }
-      }
-    }
-    if (auto scopedTabItem = ImGui::Scoped::TabItem("Rotations", nullptr, ImGuiTabItemFlags_NoPushId)) {
-      auto scopedChildWindow = ImGui::Scoped::ChildWindow(
-          childWindowName,
-          ImVec2(0.f, GET_UISIZE(PROPERTIES_PAGE_TRAJECTORY_ITEM_LIST_CHILD_WINDOW_START_SIZE_Y)),
-          ImGuiChildFlags_ResizeY | ImGuiChildFlags_Borders);
-      auto scopedPadding =
-          ImGui::Scoped::StyleVarY(ImGuiStyleVar_ItemSpacing, GET_UISIZE(SELECTABLE_LIST_ITEM_SPACING_Y));
-
-      std::map<ThunderAutoTrajectoryPosition, TrajectoryItemSelection<CanonicalAngle>> rotations =
-          GetAllRotationSelections(skeleton);
-
-      size_t i = 0;
-      for (const auto& [position, selection] : rotations) {
-        auto scopedID = ImGui::Scoped::ID(i);
-
-        const CanonicalAngle& angle = selection.item;
-        std::string selectableTitle =
-            fmt::format("{:.2f}:    {:.0f} deg", (double)position, angle.degrees().value());
-
-        if (i == 0 && skeleton.hasStartBehaviorLink()) {
-          selectableTitle +=
-              fmt::format("  {}  {}", ICON_LC_ARROW_RIGHT_TO_LINE, skeleton.startBehaviorLinkName());
-        } else if (i == rotations.size() - 1 && skeleton.hasEndBehaviorLink()) {
-          selectableTitle +=
-              fmt::format("  {}  {}", ICON_LC_ARROW_RIGHT_TO_LINE, skeleton.endBehaviorLinkName());
-        }
-
-        i++;
-
-        const bool isRotationSelected = (editorState.trajectorySelection == selection.trajectorySelection) &&
-                                        (editorState.selectionIndex == selection.selectionIndex);
-
-        if (ImGui::Selectable(selectableTitle.c_str(), isRotationSelected,
-                              ImGuiSelectableFlags_AllowOverlap)) {
-          editorState.trajectorySelection = selection.trajectorySelection;
-          editorState.selectionIndex = selection.selectionIndex;
-          m_history.addState(state, false);
-        }
-
-        // Right-click the rotation.
-        if (auto scopedContextMenu = ImGui::Scoped::PopupContextItem()) {
-          if (!isRotationSelected) {
-            editorState.trajectorySelection = selection.trajectorySelection;
-            editorState.selectionIndex = selection.selectionIndex;
-            m_history.addState(state, false);
-          }
-
-          const std::string deleteMenuItemText = fmt::format(
-              "{}  Delete {}", ICON_LC_TRASH, TrajectorySelectionToString(selection.trajectorySelection));
-
-          if (ImGui::MenuItem(deleteMenuItemText.c_str())) {
-            state.currentTrajectoryDeleteSelectedItem();
-            m_history.addState(state);
-            break;
-          }
-
-          const bool locked = selection.editorLocked;
-          const char* lockedMenuItemText =
-              locked ? ICON_LC_LOCK_OPEN "  Unlock in Editor" : ICON_LC_LOCK "  Lock in Editor";
-          if (ImGui::MenuItem(lockedMenuItemText)) {
-            state.currentTrajectoryToggleEditorLockedForSelectedItem();
-            m_history.addState(state);
-          }
-        }
-
-        if (selection.editorLocked) {
-          ImGui::SameLine();
-
-          const ImGuiStyle& style = ImGui::GetStyle();
-          const float lockedButtonWidthNeeded = ImGui::CalcTextSize(ICON_LC_LOCK).x + style.ItemSpacing.x;
-          const float lockedButtonCursorOffset = ImGui::GetContentRegionAvail().x - lockedButtonWidthNeeded;
-          if (lockedButtonCursorOffset > 0) {
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + lockedButtonCursorOffset);
-          }
-
-          auto scopedButtonColor = ImGui::Scoped::StyleColor(ImGuiCol_Button, 0);
-          auto scopedButtonHoveredColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonHovered, 0);
-          auto scopedButtonActiveColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonActive, 0);
-
-          if (ImGui::SmallButton(ICON_LC_LOCK)) {
-            if (!isRotationSelected) {
-              editorState.trajectorySelection = selection.trajectorySelection;
-              editorState.selectionIndex = selection.selectionIndex;
-              m_history.addState(state, false);
-            }
-
-            state.currentTrajectoryToggleEditorLockedForSelectedItem();
-            m_history.addState(state);
-          }
-          if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-            ImGui::SetTooltip("Unlock in Editor");
-          }
-        }
-      }
-    }
-    if (auto scopedTabItem = ImGui::Scoped::TabItem("Actions", nullptr, ImGuiTabItemFlags_NoPushId)) {
-      auto scopedChildWindow = ImGui::Scoped::ChildWindow(
-          childWindowName,
-          ImVec2(0.f, GET_UISIZE(PROPERTIES_PAGE_TRAJECTORY_ITEM_LIST_CHILD_WINDOW_START_SIZE_Y)),
-          ImGuiChildFlags_ResizeY | ImGuiChildFlags_Borders);
-      auto scopedPadding =
-          ImGui::Scoped::StyleVarY(ImGuiStyleVar_ItemSpacing, GET_UISIZE(SELECTABLE_LIST_ITEM_SPACING_Y));
-
-      std::multimap<ThunderAutoTrajectoryPosition, TrajectoryItemSelection<std::string>> actions =
-          GetAllActionSelections(skeleton);
-
-      for (const auto& [position, selection] : actions) {
-        const std::string& action = selection.item;
-        std::string selectableTitle = fmt::format("{:.2f}:    {}", (double)position, action);
-
-        const bool isActionSelected = (editorState.trajectorySelection == selection.trajectorySelection) &&
-                                      (editorState.selectionIndex == selection.selectionIndex);
-
-        if (ImGui::Selectable(selectableTitle.c_str(), isActionSelected, ImGuiSelectableFlags_AllowOverlap)) {
-          editorState.trajectorySelection = selection.trajectorySelection;
-          editorState.selectionIndex = selection.selectionIndex;
-          m_history.addState(state, false);
-        }
-
-        const bool isFirstPoint = (selection.trajectorySelection ==
-                                   ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT) &&
-                                  (selection.selectionIndex == 0);
-        const bool isLastPoint = (selection.trajectorySelection ==
-                                  ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT) &&
-                                 (selection.selectionIndex == skeleton.numPoints() - 1);
-
-        if (!isFirstPoint && !isLastPoint) {
-          // Right-click the action.
-          if (auto scopedContextMenu = ImGui::Scoped::PopupContextItem()) {
-            if (!isActionSelected) {
-              editorState.trajectorySelection = selection.trajectorySelection;
-              editorState.selectionIndex = selection.selectionIndex;
-              m_history.addState(state, false);
-            }
-
-            const std::string deleteMenuItemText = fmt::format(
-                "{}  Delete {}", ICON_LC_TRASH, TrajectorySelectionToString(selection.trajectorySelection));
-
-            if (ImGui::MenuItem(deleteMenuItemText.c_str())) {
-              state.currentTrajectoryDeleteSelectedItem();
-              m_history.addState(state);
-              break;
-            }
-
-            const bool locked = selection.editorLocked;
-            const char* lockedMenuItemText =
-                locked ? ICON_LC_LOCK_OPEN "  Unlock in Editor" : ICON_LC_LOCK "  Lock in Editor";
-            if (ImGui::MenuItem(lockedMenuItemText)) {
-              state.currentTrajectoryToggleEditorLockedForSelectedItem();
-              m_history.addState(state);
-            }
-          }
-
-          if (selection.editorLocked) {
-            ImGui::SameLine();
-
-            const ImGuiStyle& style = ImGui::GetStyle();
-            const float lockedButtonWidthNeeded = ImGui::CalcTextSize(ICON_LC_LOCK).x + style.ItemSpacing.x;
-            const float lockedButtonCursorOffset = ImGui::GetContentRegionAvail().x - lockedButtonWidthNeeded;
-            if (lockedButtonCursorOffset > 0) {
-              ImGui::SetCursorPosX(ImGui::GetCursorPosX() + lockedButtonCursorOffset);
-            }
-
-            auto scopedButtonColor = ImGui::Scoped::StyleColor(ImGuiCol_Button, 0);
-            auto scopedButtonHoveredColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonHovered, 0);
-            auto scopedButtonActiveColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonActive, 0);
-
-            if (ImGui::SmallButton(ICON_LC_LOCK)) {
-              if (!isActionSelected) {
-                editorState.trajectorySelection = selection.trajectorySelection;
-                editorState.selectionIndex = selection.selectionIndex;
-                m_history.addState(state, false);
-              }
-
-              state.currentTrajectoryToggleEditorLockedForSelectedItem();
-              m_history.addState(state);
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-              ImGui::SetTooltip("Unlock in Editor");
-            }
-          }
-        }
+    // Don't push id on tabs so that child window is the same for all tabs.
+    for (const auto& [type, label] :
+         {std::pair{POINTS, "Points"}, {ROTATIONS, "Rotations"}, {ACTIONS, "Actions"}}) {
+      const ImGuiTabItemFlags flags =
+          ImGuiTabItemFlags_NoPushId | (typeToShow == type ? ImGuiTabItemFlags_SetSelected : 0);
+      if (auto scopedTabItem = ImGui::Scoped::TabItem(label, nullptr, flags)) {
+        m_trajectoryItemType = type;
+        presentTrajectoryItems(GetTrajectoryItems(skeleton, type), state);
       }
     }
   }
@@ -374,17 +211,173 @@ void PropertiesPage::presentTrajectoryItemList(ThunderAutoProjectState& state) {
   ImGui::Spacing();
 }
 
+void PropertiesPage::presentTrajectoryItems(const std::vector<TrajectoryItem>& items,
+                                            ThunderAutoProjectState& state) {
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float rowSpacing = GET_UISIZE(SELECTABLE_LIST_ITEM_SPACING_Y);
+
+  // As tall as the items, but always with space for a few so that the height doesn't change all the time.
+  static constexpr int kMinRows = 4;
+  const float minHeight =
+      (ImGui::GetTextLineHeight() + rowSpacing) * kMinRows - rowSpacing + style.WindowPadding.y * 2.f;
+  const float maxHeight =
+      std::max(GET_UISIZE(PROPERTIES_PAGE_TRAJECTORY_ITEM_LIST_CHILD_WINDOW_MAX_SIZE_Y), minHeight);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.f, minHeight),
+                                      ImVec2(std::numeric_limits<float>::max(), maxHeight));
+
+  auto scopedChildWindow = ImGui::Scoped::ChildWindow("Trajectory Items Child Window", ImVec2(0.f, 0.f),
+                                                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
+  auto scopedSpacing = ImGui::Scoped::StyleVarY(ImGuiStyleVar_ItemSpacing, rowSpacing);
+
+  if (items.empty()) {
+    auto scopedTextColor = ImGui::Scoped::StyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
+    ImGui::TextWrapped("No actions yet. Right-click the trajectory in the editor to insert one.");
+  }
+
+  int id = 0;
+  for (const TrajectoryItem& item : items) {
+    auto scopedID = ImGui::Scoped::ID(id++);
+    if (presentTrajectoryItem(item, state)) {
+      break;  // The other items might be different now.
+    }
+  }
+}
+
+bool PropertiesPage::presentTrajectoryItem(const TrajectoryItem& item, ThunderAutoProjectState& state) {
+  using enum ThunderAutoTrajectoryEditorState::TrajectorySelection;
+
+  ThunderAutoTrajectoryEditorState& editorState = state.editorState.trajectoryEditorState;
+  const bool isSelected = (editorState.trajectorySelection == item.selection) &&
+                          (editorState.selectionIndex == item.selectionIndex);
+
+  auto select = [&]() {
+    if (!isSelected) {
+      editorState.trajectorySelection = item.selection;
+      editorState.selectionIndex = item.selectionIndex;
+      m_history.addState(state, false);
+    }
+  };
+  auto unlock = [&]() {
+    state.currentTrajectoryToggleEditorLockedForSelectedItem();
+    m_history.addState(state);
+  };
+
+  const ImVec2 textPosition = ImGui::GetCursorScreenPos();
+  float textEndX = textPosition.x + ImGui::GetContentRegionAvail().x;
+
+  if (ImGui::Selectable("##Item", isSelected, ImGuiSelectableFlags_AllowOverlap)) {
+    select();
+  }
+  if (isSelected && m_isRevealingTrajectoryItem) {
+    ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
+  }
+
+  bool changed = false;
+
+  if (auto scopedContextMenu = ImGui::Scoped::PopupContextItem()) {
+    select();
+
+    // Points can only be deleted from the list of points, because the others only show their rotation or
+    // action.
+    const bool isPoint = (item.selection == WAYPOINT);
+    if (!isPoint || m_trajectoryItemType == TrajectoryItemType::POINTS) {
+      auto scopedDisabled = ImGui::Scoped::Disabled(isPoint && state.currentTrajectory().numPoints() <= 2);
+
+      const std::string label =
+          fmt::format("{}  Delete {}", ICON_LC_TRASH, TrajectorySelectionToString(item.selection));
+      if (ImGui::MenuItem(label.c_str())) {
+        state.currentTrajectoryDeleteSelectedItem();
+        m_history.addState(state);
+        return true;
+      }
+    }
+
+    if (isPoint && m_trajectoryItemType == TrajectoryItemType::POINTS) {
+      ThunderAutoTrajectorySkeletonWaypoint& point = state.currentTrajectorySelectedWaypoint();
+      if (ImGui::MenuItem(point.isLinked() ? ICON_LC_LINK "  Edit Link" : ICON_LC_LINK "  Link")) {
+        m_event = Event::TRAJECTORY_POINT_LINK;
+      }
+      if (point.isLinked() && ImGui::MenuItem(ICON_LC_UNLINK "  Remove Link")) {
+        point.removeLink();
+        m_history.addState(state);
+        changed = true;
+      }
+    }
+
+    if (ImGui::MenuItem(item.isLocked ? ICON_LC_LOCK_OPEN "  Unlock in Editor"
+                                      : ICON_LC_LOCK "  Lock in Editor")) {
+      unlock();
+      changed = true;
+    }
+  }
+
+  if (item.isLocked) {
+    const float buttonSize = ImGui::GetTextLineHeight();
+    ImGui::SameLineRight(buttonSize);
+    textEndX -= buttonSize + ImGui::GetStyle().ItemSpacing.x;
+    if (ImGui::IconButton(ICON_LC_LOCK, buttonSize, false)) {
+      select();
+      unlock();
+      changed = true;
+    }
+    ImGui::SetItemTooltip("Unlock in Editor");
+  }
+
+  // The text is drawn on top of the row: the position, what's there, and details on the right.
+
+  ImDrawList* drawList = ImGui::GetWindowDrawList();
+  const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
+  const ImU32 detailColor = ImGui::GetColorU32(isSelected ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+  const float columnSpacing = ImGui::GetFontSize();
+  drawList->PushClipRect(textPosition, ImVec2(textEndX, textPosition.y + ImGui::GetTextLineHeight()), true);
+
+  const bool isPointList = (m_trajectoryItemType == TrajectoryItemType::POINTS);
+  const std::string positionText = fmt::format("{:.{}f}", item.position, isPointList ? 0 : 2);
+  drawList->AddText(textPosition, detailColor, positionText.c_str());
+
+  const ImVec2 itemTextPosition(
+      textPosition.x + ImGui::CalcTextSize(isPointList ? "00" : "00.00").x + columnSpacing, textPosition.y);
+  drawList->AddText(itemTextPosition, textColor, item.text.c_str());
+
+  std::string details = item.pointName;
+  if (!item.linkName.empty()) {
+    details = fmt::format("{}  {}{}{}", ICON_LC_LINK, item.linkName, details.empty() ? "" : "    ", details);
+  }
+  const float itemTextEndX = itemTextPosition.x + ImGui::CalcTextSize(item.text.c_str()).x + columnSpacing;
+  const float detailsX = std::max(textEndX - ImGui::CalcTextSize(details.c_str()).x, itemTextEndX);
+  drawList->AddText(ImVec2(detailsX, textPosition.y), detailColor, details.c_str());
+  drawList->PopClipRect();
+
+  return changed;
+}
+
 void PropertiesPage::presentTrajectorySelectedItemProperties(ThunderAutoProjectState& state) {
   ThunderAutoTrajectoryEditorState& editorState = state.editorState.trajectoryEditorState;
 
-  presentSeparatorText("Selected Trajectory Item");
+  std::string title;
+  switch (editorState.trajectorySelection) {
+    using enum ThunderAutoTrajectoryEditorState::TrajectorySelection;
+    case WAYPOINT: {
+      const size_t lastIndex = state.currentTrajectory().numPoints() - 1;
+      title = editorState.selectionIndex == 0           ? "Start Point"
+              : editorState.selectionIndex == lastIndex ? "End Point"
+                                                        : fmt::format("Point {}", editorState.selectionIndex);
+      break;
+    }
+    case NONE:
+      title = "Selected Item";
+      break;
+    default:
+      title = TrajectorySelectionToString(editorState.trajectorySelection);
+  }
+  presentSeparatorText(title.c_str());
 
   auto scopedID = ImGui::Scoped::ID("Selected Trajectory Item Properties");
 
   switch (editorState.trajectorySelection) {
     using enum ThunderAutoTrajectoryEditorState::TrajectorySelection;
     case NONE:
-      ImGui::Text("No item selected");
+      ImGui::TextDisabled("Select something above or in the editor");
       break;
     case WAYPOINT:
       presentTrajectorySelectedPointProperties(state);
@@ -419,8 +412,6 @@ void PropertiesPage::presentTrajectorySelectedPointProperties(ThunderAutoProject
     state.trajectoryUpdateAllLinkedWaypointPositionsFromSelectedWaypoint();
   }
 
-  ImGui::Separator();
-
   // Heading
   changed |= presentPointHeadingProperties(point, isFirstPoint || isLastPoint);
 
@@ -430,18 +421,16 @@ void PropertiesPage::presentTrajectorySelectedPointProperties(ThunderAutoProject
   // Heading weights.
   changed |= presentPointWeightProperties(point, showIncomingWeights, showOutgoingWeights);
 
-  ImGui::Separator();
-
-  // Max velocity override.
-  changed |= presentPointVelocityOverrideProperty(point, isFirstPoint, isLastPoint,
-                                                  skeleton.settings().maxLinearVelocity);
-
+  if (!isFirstPoint && !isLastPoint) {
+    changed |= presentPointStopProperty(point);
+  }
   if (!isFirstPoint && !isLastPoint && point.isStopped()) {
     changed |= presentPointStopRotationProperty(point);
     changed |= presentPointStopActionProperty(point, state);
+  } else {
+    changed |= presentPointVelocityOverrideProperty(point, isFirstPoint, isLastPoint,
+                                                    skeleton.settings().maxLinearVelocity);
   }
-
-  ImGui::Separator();
 
   // Link.
   changed |= presentPointLinkProperty(point);
@@ -460,34 +449,9 @@ bool PropertiesPage::presentPointPositionProperties(ThunderAutoTrajectorySkeleto
   bool changed = false;
   {
     auto scopedField = ImGui::ScopedField::Builder("Position").build();
-    auto scopedSpacingX = ImGui::Scoped::StyleVarX(ImGuiStyleVar_ItemSpacing, 0.f);
-
-    const float lineHeight = ImGui::GetStyle().FontSizeBase + GImGui->Style.FramePadding.y * 2.0f;
-    const float sliderWidth = (ImGui::GetContentRegionAvail().x - lineHeight * 2.f) / 2.f;
-
-    const ImVec2 buttonSize = {lineHeight + 3.f, lineHeight};
-
-    presentColoredUnclickableButton("X", buttonSize, ThunderAutoColorPalette::kRed);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("X Position");
-    }
-
-    ImGui::SameLine();
-
-    ImGui::SetNextItemWidth(sliderWidth);
-    changed |= presentSlider("##X Position", x, kFieldPositionSliderSpeed, "%.2f m");
-
-    ImGui::SameLine();
-
-    presentColoredUnclickableButton("Y", buttonSize, ThunderAutoColorPalette::kGreen);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("Y Position");
-    }
-
-    ImGui::SameLine();
-
-    ImGui::SetNextItemWidth(sliderWidth);
-    changed |= presentSlider("##Y Position", y, kFieldPositionSliderSpeed, "%.2f m");
+    changed |= presentSliderPair({"X", "X Position", "##X Position", ThunderAutoColorPalette::kRed, x},
+                                 {"Y", "Y Position", "##Y Position", ThunderAutoColorPalette::kGreen, y},
+                                 kFieldPositionSliderSpeed, "%.2f m");
   }
 
   position = Point2d(wpi::units::meter_t{x}, wpi::units::meter_t{y});
@@ -504,38 +468,16 @@ bool PropertiesPage::presentPointHeadingProperties(ThunderAutoTrajectorySkeleton
 
   if (!isEndPoint && point.isStopped()) {
     auto scopedField = ImGui::ScopedField::Builder("Headings").build();
-    auto scopedSpacingX = ImGui::Scoped::StyleVarX(ImGuiStyleVar_ItemSpacing, 0.f);
 
     double incomingHeading = headings.incomingAngle().supplementary().degrees().value();
     double outgoingHeading = headings.outgoingAngle().degrees().value();
     const double lastIncomingHeading = incomingHeading, lastOutgoingHeading = outgoingHeading;
 
-    const float lineHeight = ImGui::GetStyle().FontSizeBase + GImGui->Style.FramePadding.y * 2.0f;
-    const float sliderWidth = (ImGui::GetContentRegionAvail().x - lineHeight * 2.f) / 2.f;
-
-    const ImVec2 buttonSize = {lineHeight + 3.f, lineHeight};
-
-    presentColoredUnclickableButton(ICON_LC_ARROW_LEFT, buttonSize, ThunderAutoColorPalette::kBlue);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("Incoming Heading");
-    }
-
-    ImGui::SameLine();
-
-    ImGui::SetNextItemWidth(sliderWidth);
-    changed |= presentSlider("##Incoming Heading", incomingHeading, kAngleSliderSpeed, "%.2f°");
-
-    ImGui::SameLine();
-
-    presentColoredUnclickableButton(ICON_LC_ARROW_RIGHT, buttonSize, ThunderAutoColorPalette::kOrange);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("Outgoing Heading");
-    }
-
-    ImGui::SameLine();
-
-    ImGui::SetNextItemWidth(sliderWidth);
-    changed |= presentSlider("##Outgoing Heading", outgoingHeading, kAngleSliderSpeed, "%.2f°");
+    changed |= presentSliderPair({ICON_LC_ARROW_LEFT, "Incoming Heading", "##Incoming Heading",
+                                  ThunderAutoColorPalette::kBlue, incomingHeading},
+                                 {ICON_LC_ARROW_RIGHT, "Outgoing Heading", "##Outgoing Heading",
+                                  ThunderAutoColorPalette::kOrange, outgoingHeading},
+                                 kAngleSliderSpeed, "%.2f°");
 
     if (incomingHeading != lastIncomingHeading) {
       CanonicalAngle angle = CanonicalAngle(wpi::units::degree_t(incomingHeading)).supplementary();
@@ -567,44 +509,22 @@ bool PropertiesPage::presentPointWeightProperties(ThunderAutoTrajectorySkeletonW
   bool changed = false;
 
   if (showIncomingWeight && showOutgoingWeight) {
-    auto scopedField = ImGui::ScopedField::Builder("Weights").build();
-    auto scopedSpacingX = ImGui::Scoped::StyleVarX(ImGuiStyleVar_ItemSpacing, 0.f);
+    auto scopedField = ImGui::ScopedField::Builder("Weights").tooltip(kWeightTooltip).build();
 
     double incomingWeight = weights.incomingWeight();
     double outgoingWeight = weights.outgoingWeight();
 
-    const float lineHeight = ImGui::GetStyle().FontSizeBase + GImGui->Style.FramePadding.y * 2.0f;
-    const float sliderWidth = (ImGui::GetContentRegionAvail().x - lineHeight * 2.f) / 2.f;
-
-    const ImVec2 buttonSize = {lineHeight + 3.f, lineHeight};
-
-    presentColoredUnclickableButton(ICON_LC_ARROW_LEFT, buttonSize, ThunderAutoColorPalette::kBlue);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("Incoming Weight");
-    }
-
-    ImGui::SameLine();
-
-    ImGui::SetNextItemWidth(sliderWidth);
-    changed |= presentSlider("##Incoming Weight", incomingWeight, kFieldPositionSliderSpeed, "%.2f m");
-
-    ImGui::SameLine();
-
-    presentColoredUnclickableButton(ICON_LC_ARROW_RIGHT, buttonSize, ThunderAutoColorPalette::kOrange);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("Outgoing Weight");
-    }
-
-    ImGui::SameLine();
-
-    ImGui::SetNextItemWidth(sliderWidth);
-    changed |= presentSlider("##Outgoing Weight", outgoingWeight, kFieldPositionSliderSpeed, "%.2f m");
+    changed |= presentSliderPair({ICON_LC_ARROW_LEFT, "Incoming Weight", "##Incoming Weight",
+                                  ThunderAutoColorPalette::kBlue, incomingWeight},
+                                 {ICON_LC_ARROW_RIGHT, "Outgoing Weight", "##Outgoing Weight",
+                                  ThunderAutoColorPalette::kOrange, outgoingWeight},
+                                 kFieldPositionSliderSpeed, "%.2f m");
 
     weights.setIncomingWeight(incomingWeight);
     weights.setOutgoingWeight(outgoingWeight);
 
   } else if (showIncomingWeight) {
-    auto scopedField = ImGui::ScopedField::Builder("Incoming Weight").build();
+    auto scopedField = ImGui::ScopedField::Builder("Weight").tooltip(kWeightTooltip).build();
 
     double weight = weights.incomingWeight();
     changed |= presentSlider("##Heading Weight", weight, kFieldPositionSliderSpeed, "%.2f m");
@@ -612,7 +532,7 @@ bool PropertiesPage::presentPointWeightProperties(ThunderAutoTrajectorySkeletonW
     weights.setIncomingWeight(weight);
 
   } else if (showOutgoingWeight) {
-    auto scopedField = ImGui::ScopedField::Builder("Outgoing Weight").build();
+    auto scopedField = ImGui::ScopedField::Builder("Weight").tooltip(kWeightTooltip).build();
 
     double weight = weights.outgoingWeight();
     changed |= presentSlider("##Heading Weight", weight, kFieldPositionSliderSpeed, "%.2f m");
@@ -632,8 +552,11 @@ bool PropertiesPage::presentPointVelocityOverrideProperty(
     wpi::units::meters_per_second_t maxLinearVelocitySetting) {
   bool changed = false;
 
-  auto scopedField =
-      ImGui::ScopedField::Builder("Velocity Override").tooltip("Maximum velocity at this point").build();
+  const char* name = isFirstPoint ? "Start Velocity" : isLastPoint ? "End Velocity" : "Max Velocity";
+  auto scopedField = ImGui::ScopedField::Builder("Velocity Override")
+                         .name(name)
+                         .tooltip("Check this to use a different velocity at this point")
+                         .build();
 
   ImGui::SetNextItemWidth(ImGui::CalcItemWidth());
 
@@ -660,7 +583,13 @@ bool PropertiesPage::presentPointVelocityOverrideProperty(
       velocity = 0;
     }
 
-    changed |= presentSlider("##Velocity Override", velocity, kVelocitySliderSpeed, "%.2f m/s");
+    if (presentSlider("##Velocity Override", velocity, kVelocitySliderSpeed, "%.2f m/s")) {
+      changed = true;
+      if (!isFirstPoint && !isLastPoint) {
+        // Use the other property to stop at this point.
+        velocity = std::max(velocity, 0.01);
+      }
+    }
     velocity = std::min(velocity, maxLinearVelocitySetting.value());
 
     if (doOverrideVelocity) {
@@ -677,69 +606,62 @@ bool PropertiesPage::presentPointVelocityOverrideProperty(
   return changed;
 }
 
+bool PropertiesPage::presentPointStopProperty(ThunderAutoTrajectorySkeletonWaypoint& point) {
+  auto scopedField = ImGui::ScopedField::Builder("Stop Here")
+                         .tooltip(
+                             "Come to a complete stop at this point. The robot can also run an action "
+                             "here before it resumes driving.")
+                         .build();
+
+  bool isStopped = point.isStopped();
+  if (!ImGui::Checkbox("##Stop Here", &isStopped)) {
+    return false;
+  }
+
+  if (isStopped) {
+    point.setMaxVelocityOverride(0_mps);
+  } else {
+    point.resetMaxVelocityOverride();
+  }
+  return true;
+}
+
 bool PropertiesPage::presentPointLinkProperty(ThunderAutoTrajectorySkeletonWaypoint& point) {
-  auto scopedField = ImGui::ScopedField::Builder("Link").tooltip("Link this point to other points").build();
+  auto scopedField =
+      ImGui::ScopedField::Builder("Link").tooltip("Keep this at the same position as other points").build();
 
-  const char* buttonLabel = point.isLinked() ? point.linkName().data() : "<none>";
-  const ImVec2 buttonSize = ImVec2(ImGui::GetContentRegionAvail().x, 0.f);
-
-  if (ImGui::Button(buttonLabel, buttonSize)) {
+  if (presentLinkButton(std::string(point.linkName()))) {
     m_event = Event::TRAJECTORY_POINT_LINK;
   }
   return false;
 }
 
+bool PropertiesPage::presentLinkButton(const std::string& linkName) {
+  const std::string label =
+      (linkName.empty() ? "<none>" : fmt::format("{}  {}", ICON_LC_LINK, linkName)) + "###Link";
+  return ImGui::Button(label.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0.f));
+}
+
 bool PropertiesPage::presentRotationProperty(const char* name,
                                              std::function<CanonicalAngle()> getRotation,
                                              std::function<void(CanonicalAngle)> setRotation) {
-  bool changed = false;
-
   auto scopedField = ImGui::ScopedField::Builder(name).build();
+  return presentRotationSlider(fmt::format("##{}", name).c_str(), getRotation, setRotation);
+}
 
+bool PropertiesPage::presentRotationSlider(const char* id,
+                                           std::function<CanonicalAngle()> getRotation,
+                                           std::function<void(CanonicalAngle)> setRotation) {
   double angle = getRotation().degrees().value();
   const double lastAngle = angle;
 
-  std::string sliderName = fmt::format("##{}", name);
-  changed |= presentSlider(sliderName.c_str(), angle, kAngleSliderSpeed, "%.2f°");
+  const bool changed = presentSlider(id, angle, kAngleSliderSpeed, "%.2f°");
 
   if (angle != lastAngle) {
     setRotation(CanonicalAngle(wpi::units::degree_t(angle)));
   }
 
   return changed;
-}
-
-bool PropertiesPage::presentTrajectoryStartBehaviorLinkProperty(ThunderAutoTrajectorySkeleton& skeleton) {
-  auto scopedField = ImGui::ScopedField::Builder("Start Behavior Link")
-                         .tooltip(
-                             "Link the start behavior (position + rotation) with the start\nor end behavior "
-                             "of another trajectory")
-                         .build();
-
-  const char* buttonLabel =
-      skeleton.hasStartBehaviorLink() ? skeleton.startBehaviorLinkName().c_str() : "<none>";
-  const ImVec2 buttonSize = ImVec2(ImGui::GetContentRegionAvail().x, 0.f);
-
-  if (ImGui::Button(buttonLabel, buttonSize)) {
-    m_event = Event::TRAJECTORY_START_BEHAVIOR_LINK;
-  }
-  return false;
-}
-
-bool PropertiesPage::presentTrajectoryEndBehaviorLinkProperty(ThunderAutoTrajectorySkeleton& skeleton) {
-  auto scopedField = ImGui::ScopedField::Builder("End Behavior Link")
-                         .tooltip(
-                             "Link the end behavior (position + rotation) with the start\nor end behavior of "
-                             "another trajectory")
-                         .build();
-
-  const char* buttonLabel = skeleton.hasEndBehaviorLink() ? skeleton.endBehaviorLinkName().c_str() : "<none>";
-  const ImVec2 buttonSize = ImVec2(ImGui::GetContentRegionAvail().x, 0.f);
-
-  if (ImGui::Button(buttonLabel, buttonSize)) {
-    m_event = Event::TRAJECTORY_END_BEHAVIOR_LINK;
-  }
-  return false;
 }
 
 bool PropertiesPage::presentPointStopRotationProperty(ThunderAutoTrajectorySkeletonWaypoint& point) {
@@ -751,20 +673,6 @@ bool PropertiesPage::presentPointStopRotationProperty(ThunderAutoTrajectorySkele
   return presentRotationProperty("Stop Rotation", getRotation, setRotation);
 }
 
-bool PropertiesPage::presentTrajectoryStartRotationProperty(ThunderAutoTrajectorySkeleton& skeleton) {
-  auto getRotation = [&]() { return skeleton.startRotation(); };
-  auto setRotation = [&](CanonicalAngle angle) { skeleton.setStartRotation(angle); };
-
-  return presentRotationProperty("Start Rotation", getRotation, setRotation);
-}
-
-bool PropertiesPage::presentTrajectoryEndRotationProperty(ThunderAutoTrajectorySkeleton& skeleton) {
-  auto getRotation = [&]() { return skeleton.endRotation(); };
-  auto setRotation = [&](CanonicalAngle angle) { skeleton.setEndRotation(angle); };
-
-  return presentRotationProperty("End Rotation", getRotation, setRotation);
-}
-
 bool PropertiesPage::presentPointStopActionProperty(ThunderAutoTrajectorySkeletonWaypoint& point,
                                                     const ThunderAutoProjectState& state) {
   ThunderAutoAssert(point.isStopped());
@@ -773,24 +681,6 @@ bool PropertiesPage::presentPointStopActionProperty(ThunderAutoTrajectorySkeleto
   auto setActionName = [&](const std::string& actionName) { point.setStopAction(actionName); };
 
   return presentActionProperty("Stop Action", "Action to perform before the robot resumes driving",
-                               getActionName, setActionName, true, state);
-}
-
-bool PropertiesPage::presentTrajectoryStartActionProperty(ThunderAutoTrajectorySkeleton& skeleton,
-                                                          const ThunderAutoProjectState& state) {
-  auto getActionName = [&]() -> const std::string& { return skeleton.startAction(); };
-  auto setActionName = [&](const std::string& actionName) { skeleton.setStartAction(actionName); };
-
-  return presentActionProperty("Start Action", "Action to perform before the robot starts driving",
-                               getActionName, setActionName, true, state);
-}
-
-bool PropertiesPage::presentTrajectoryEndActionProperty(ThunderAutoTrajectorySkeleton& skeleton,
-                                                        const ThunderAutoProjectState& state) {
-  auto getActionName = [&]() -> const std::string& { return skeleton.endAction(); };
-  auto setActionName = [&](const std::string& actionName) { skeleton.setEndAction(actionName); };
-
-  return presentActionProperty("End Action", "Action to perform after the robot has finished driving",
                                getActionName, setActionName, true, state);
 }
 
@@ -819,7 +709,10 @@ void PropertiesPage::presentTrajectorySelectedRotationProperties(ThunderAutoProj
   }
 
   {
-    auto scopedField = ImGui::ScopedField::Builder("Trajectory Position").build();
+    auto scopedField = ImGui::ScopedField::Builder("Trajectory Position")
+                           .name("Position")
+                           .tooltip("For example, 1.5 is halfway between points 1 and 2")
+                           .build();
 
     double position = it->first;
     const double lastPosition = position;
@@ -862,27 +755,17 @@ void PropertiesPage::presentTrajectorySelectedActionProperties(ThunderAutoProjec
   bool changed = false;
 
   {
-    auto scopedField = ImGui::ScopedField::Builder("Action").build();
+    auto getActionName = [&]() -> const std::string& { return it->second.action; };
+    auto setActionName = [&](const std::string& actionName) { it->second.action = actionName; };
 
-    if (auto scopedCombo = ImGui::Scoped::Combo("##Action", it->second.action.c_str())) {
-      for (const std::string& action : state.actionsOrder) {
-        if (ImGui::Selectable(action.c_str(), false)) {
-          it->second.action = action;
-          changed = true;
-        }
-      }
-    }
-    if (auto scopedDragTarget = ImGui::Scoped::DragDropTarget()) {
-      if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("Action")) {
-        std::string payloadActionName = reinterpret_cast<const char*>(payload->Data);
-        it->second.action = payloadActionName;
-        changed = true;
-      }
-    }
+    changed |= presentActionProperty("Action", nullptr, getActionName, setActionName, false, state);
   }
 
   {
-    auto scopedField = ImGui::ScopedField::Builder("Trajectory Position").build();
+    auto scopedField = ImGui::ScopedField::Builder("Trajectory Position")
+                           .name("Position")
+                           .tooltip("For example, 1.5 is halfway between points 1 and 2")
+                           .build();
 
     double position = it->first;
     const double lastPosition = position;
@@ -902,7 +785,7 @@ void PropertiesPage::presentTrajectorySelectedActionProperties(ThunderAutoProjec
 }
 
 void PropertiesPage::presentTrajectoryOtherProperties(ThunderAutoProjectState& state) {
-  presentSeparatorText("Trajectory Properties");
+  presentSeparatorText("Start and End");
 
   auto scopedID = ImGui::Scoped::ID("Trajectory Other Properties");
 
@@ -910,24 +793,65 @@ void PropertiesPage::presentTrajectoryOtherProperties(ThunderAutoProjectState& s
 
   bool changed = false;
 
-  if (presentTrajectoryStartRotationProperty(skeleton)) {
-    changed = true;
-    state.trajectoryUpdateAllLinkedTrajectoryEndBehaviorsFromCurrentTrajectoryEndBehavior(true, false);
+  if (auto scopedTable = ImGui::Scoped::Table("Start and End", 3, ImGuiTableFlags_NoSavedSettings)) {
+    const float labelWidth = ImGui::CalcTextSize("Rotation  (?)").x + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed, labelWidth);
+    ImGui::TableSetupColumn("Start", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("End", ImGuiTableColumnFlags_WidthStretch);
+
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(1);
+    ImGui::TextDisabled("Start");
+    ImGui::TableSetColumnIndex(2);
+    ImGui::TextDisabled("End");
+
+    // Present the same property for both the start and the end.
+    auto presentRow = [&](const char* name, const char* tooltip,
+                          const std::function<void(bool isStart)>& presentCell) {
+      auto scopedRowID = ImGui::Scoped::ID(name);
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::FieldLabel(name, tooltip);
+      for (const bool isStart : {true, false}) {
+        ImGui::TableSetColumnIndex(isStart ? 1 : 2);
+        auto scopedCellID = ImGui::Scoped::ID(isStart ? "Start" : "End");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        presentCell(isStart);
+      }
+    };
+
+    presentRow("Rotation", nullptr, [&](bool isStart) {
+      auto getRotation = [&]() { return isStart ? skeleton.startRotation() : skeleton.endRotation(); };
+      auto setRotation = [&](CanonicalAngle angle) {
+        isStart ? skeleton.setStartRotation(angle) : skeleton.setEndRotation(angle);
+      };
+      if (presentRotationSlider("##Rotation", getRotation, setRotation)) {
+        state.trajectoryUpdateAllLinkedTrajectoryEndBehaviorsFromCurrentTrajectoryEndBehavior(isStart,
+                                                                                              !isStart);
+        changed = true;
+      }
+    });
+
+    presentRow("Action", "Actions to run before the robot starts driving, and after it has finished driving",
+               [&](bool isStart) {
+                 auto getActionName = [&]() -> const std::string& {
+                   return isStart ? skeleton.startAction() : skeleton.endAction();
+                 };
+                 auto setActionName = [&](const std::string& actionName) {
+                   isStart ? skeleton.setStartAction(actionName) : skeleton.setEndAction(actionName);
+                 };
+                 changed |= presentActionCombo("##Action", getActionName, setActionName, true, state);
+               });
+
+    presentRow("Link", "Keep the position and rotation the same as the start or end of other trajectories",
+               [&](bool isStart) {
+                 if (presentLinkButton(isStart ? skeleton.startBehaviorLinkName()
+                                               : skeleton.endBehaviorLinkName())) {
+                   m_event =
+                       isStart ? Event::TRAJECTORY_START_BEHAVIOR_LINK : Event::TRAJECTORY_END_BEHAVIOR_LINK;
+                 }
+               });
   }
-  if (presentTrajectoryEndRotationProperty(skeleton)) {
-    changed = true;
-    state.trajectoryUpdateAllLinkedTrajectoryEndBehaviorsFromCurrentTrajectoryEndBehavior(false, true);
-  }
-
-  ImGui::Separator();
-
-  changed |= presentTrajectoryStartBehaviorLinkProperty(skeleton);
-  changed |= presentTrajectoryEndBehaviorLinkProperty(skeleton);
-
-  ImGui::Separator();
-
-  changed |= presentTrajectoryStartActionProperty(skeleton, state);
-  changed |= presentTrajectoryEndActionProperty(skeleton, state);
 
   if (changed) {
     m_history.addState(state);
@@ -935,7 +859,7 @@ void PropertiesPage::presentTrajectoryOtherProperties(ThunderAutoProjectState& s
 }
 
 void PropertiesPage::presentTrajectorySpeedConstraintProperties(ThunderAutoProjectState& state) {
-  presentSeparatorText("Trajectory Speed Constraints");
+  presentSeparatorText("Speed Limits");
 
   auto scopedID = ImGui::Scoped::ID("Trajectory Speed Constraint Properties");
 
@@ -943,19 +867,6 @@ void PropertiesPage::presentTrajectorySpeedConstraintProperties(ThunderAutoProje
   ThunderAutoTrajectorySkeletonSettings& settings = skeleton.settings();
 
   bool changed = false;
-
-  // Linear Acceleration.
-  {
-    auto scopedField = ImGui::ScopedField::Builder("Linear Accel").build();
-
-    double maxLinearAcceleration = settings.maxLinearAcceleration.value();
-
-    changed |=
-        presentSlider("##Linear Acceleration", maxLinearAcceleration, kVelocitySliderSpeed, "%.2f m/s²");
-
-    maxLinearAcceleration = std::clamp(maxLinearAcceleration, 0.1, 25.0);
-    settings.maxLinearAcceleration = wpi::units::meters_per_second_squared_t{maxLinearAcceleration};
-  }
 
   // Linear Velocity.
   {
@@ -969,9 +880,22 @@ void PropertiesPage::presentTrajectorySpeedConstraintProperties(ThunderAutoProje
     settings.maxLinearVelocity = wpi::units::meters_per_second_t{maxLinearVelocity};
   }
 
+  // Linear Acceleration.
+  {
+    auto scopedField = ImGui::ScopedField::Builder("Linear Acceleration").build();
+
+    double maxLinearAcceleration = settings.maxLinearAcceleration.value();
+
+    changed |=
+        presentSlider("##Linear Acceleration", maxLinearAcceleration, kVelocitySliderSpeed, "%.2f m/s²");
+
+    maxLinearAcceleration = std::clamp(maxLinearAcceleration, 0.1, 25.0);
+    settings.maxLinearAcceleration = wpi::units::meters_per_second_squared_t{maxLinearAcceleration};
+  }
+
   // Centripetal Acceleration.
   {
-    auto scopedField = ImGui::ScopedField::Builder("Centripetal Accel").build();
+    auto scopedField = ImGui::ScopedField::Builder("Centripetal Acceleration").build();
 
     double maxCentripetalAcceleration = settings.maxCentripetalAcceleration.value();
 
@@ -997,7 +921,7 @@ void PropertiesPage::presentTrajectorySpeedConstraintProperties(ThunderAutoProje
   // Angular Acceleration.
   {
     auto scopedField = ImGui::Scoped::StyleVarY(ImGuiStyleVar_ItemSpacing, 0.f);
-    auto scopedField2 = ImGui::ScopedField::Builder("Angular Accel").build();
+    auto scopedField2 = ImGui::ScopedField::Builder("Angular Acceleration").build();
 
     double maxAngularAcceleration =
         wpi::units::degrees_per_second_squared_t{settings.maxAngularAcceleration}.value();
@@ -1082,14 +1006,7 @@ void PropertiesPage::presentAutoModeStepList(ThunderAutoProjectState& state) {
 
     // Show where something would be dropped. This is drawn last, so that steps don't cover it.
     if (m_autoModeDropPreview) {
-      ImDrawList* drawList = ImGui::GetWindowDrawList();
-      const ImU32 color = ImGui::GetColorU32(ImGuiCol_DragDropTarget);
-      const ImRect& rect = *m_autoModeDropPreview;
-      if (rect.GetHeight() > 0.f) {
-        drawList->AddRect(rect.Min, rect.Max, color, 0.f, 0, GET_UISIZE(LINE_THICKNESS));
-      } else {
-        drawList->AddLine(rect.Min, rect.Max, color, GET_UISIZE(LINE_THICKNESS));
-      }
+      ImGui::DrawDropPreview(*m_autoModeDropPreview);
       m_autoModeDropPreview = std::nullopt;
     }
   }
@@ -1105,19 +1022,6 @@ void PropertiesPage::presentAutoModeStepList(ThunderAutoProjectState& state) {
 static std::string describeStepsWithProblems(size_t count, bool isInsideStep) {
   return fmt::format("{} step{}{} {} a problem.", count, count == 1 ? "" : "s", isInsideStep ? " inside" : "",
                      count == 1 ? "has" : "have");
-}
-
-// Don't leave any space between steps, so that something can be dropped anywhere in the list. Taller steps
-// make up for that.
-static void pushAutoModeStepRowStyle() {
-  const float framePaddingY =
-      ImGui::GetStyle().FramePadding.y + GET_UISIZE(SELECTABLE_LIST_ITEM_SPACING_Y) / 6.f;
-  ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, framePaddingY);
-  ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, 0.f);
-}
-
-static void popAutoModeStepRowStyle() {
-  ImGui::PopStyleVar(2);
 }
 
 bool PropertiesPage::drawAutoModeStepTreeNode(
@@ -1164,9 +1068,9 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
 
   const float insertLineStartX = ImGui::GetCursorScreenPos().x;
 
-  pushAutoModeStepRowStyle();
+  ImGui::PushListRowStyle();
   auto scopedTreeNode = ImGui::Scoped::TreeNodeEx(treeNodeLabel.c_str(), treeNodeFlags);
-  popAutoModeStepRowStyle();
+  ImGui::PopListRowStyle();
 
   if (isNumbered) {
     const bool isHighlighted = isStepSelected || (editorState.selectedStepPath &&
@@ -1339,12 +1243,12 @@ bool PropertiesPage::drawAutoModeBranchTreeNode(
     ImGui::PushStyleColor(ImGuiCol_Text, (ImU32)ThunderAutoColorPalette::kYellow);
   }
 
-  pushAutoModeStepRowStyle();
+  ImGui::PushListRowStyle();
   auto scopedTreeNode = ImGui::Scoped::TreeNodeEx(
       label.c_str(), ImGuiTreeNodeFlags_DrawLinesFull | ImGuiTreeNodeFlags_FramePadding |
                          ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DefaultOpen |
                          ImGuiTreeNodeFlags_AllowOverlap);
-  popAutoModeStepRowStyle();
+  ImGui::PopListRowStyle();
 
   if (warn) {
     ImGui::PopStyleColor();
@@ -1393,20 +1297,16 @@ bool PropertiesPage::drawAutoModeBranchTreeNode(
 
     const float buttonSize = ImGui::GetFrameHeight();
 
-    ImGui::SameLine();
-    const float unusedWidth = ImGui::GetContentRegionAvail().x - buttonSize * 2.f;
-    if (unusedWidth > 0.f) {
-      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + unusedWidth);
-    }
+    ImGui::SameLineRight(buttonSize * 2.f);
 
-    if (presentIconButton(ICON_LC_PLUS, buttonSize, false)) {
+    if (ImGui::IconButton(ICON_LC_PLUS, buttonSize, false)) {
       m_addAutoModeStepPopup.openForBranch(path);
     }
     ImGui::SetItemTooltip("Add a step to %s", label.c_str());
 
     ImGui::SameLine(0.f, 0.f);
     isDisplayButtonClicked =
-        presentIconButton(isDisplayedInEditor ? ICON_LC_EYE "###Display" : ICON_LC_EYE_OFF "###Display",
+        ImGui::IconButton(isDisplayedInEditor ? ICON_LC_EYE "###Display" : ICON_LC_EYE_OFF "###Display",
                           buttonSize, !isDisplayedInEditor);
     ImGui::SetItemTooltip(isDisplayedInEditor ? "%s is shown on the field" : "Show %s on the field",
                           label.c_str());
@@ -1841,147 +1741,6 @@ void PropertiesPage::presentAutoModeSpeedConstraintProperties(ThunderAutoProject
   // TODO: Implement
 }
 
-std::map<ThunderAutoTrajectoryPosition, PropertiesPage::TrajectoryItemSelection<CanonicalAngle>>
-PropertiesPage::GetAllRotationSelections(const ThunderAutoTrajectorySkeleton& skeleton) {
-  std::map<ThunderAutoTrajectoryPosition, PropertiesPage::TrajectoryItemSelection<CanonicalAngle>>
-      rotationSelections;
-
-  PropertiesPage::TrajectoryItemSelection<CanonicalAngle> startRotationSelection{
-      .item = skeleton.startRotation(),
-      .editorLocked = skeleton.front().isEditorLocked(),
-      .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT,
-      .selectionIndex = 0,
-  };
-
-  rotationSelections.emplace(ThunderAutoTrajectoryPosition(0.0), startRotationSelection);
-
-  const ThunderAutoPositionedTrajectoryItemList<ThunderAutoTrajectoryRotation>& rotationTargets =
-      skeleton.rotations();
-
-  size_t rotationIndex = 0;
-  for (const auto& [position, rotation] : rotationTargets) {
-    PropertiesPage::TrajectoryItemSelection<CanonicalAngle> rotationSelection{
-        .item = rotation.angle,
-        .editorLocked = rotation.editorLocked,
-        .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::ROTATION,
-        .selectionIndex = rotationIndex,
-    };
-
-    rotationSelections.emplace(position, rotationSelection);
-
-    rotationIndex++;
-  }
-
-  if (skeleton.numPoints() > 2) {
-    size_t waypointIndex = 1;
-    for (auto waypointIt = std::next(skeleton.begin()); waypointIt != std::prev(skeleton.end());
-         ++waypointIt, ++waypointIndex) {
-      if (waypointIt->isStopped()) {
-        PropertiesPage::TrajectoryItemSelection<CanonicalAngle> rotationSelection{
-            .item = waypointIt->stopRotation(),
-            .editorLocked = waypointIt->isEditorLocked(),
-            .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT,
-            .selectionIndex = waypointIndex,
-        };
-
-        rotationSelections.emplace(ThunderAutoTrajectoryPosition(static_cast<double>(waypointIndex)),
-                                   rotationSelection);
-      }
-    }
-  }
-
-  PropertiesPage::TrajectoryItemSelection<CanonicalAngle> endRotationSelection{
-      .item = skeleton.endRotation(),
-      .editorLocked = skeleton.back().isEditorLocked(),
-      .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT,
-      .selectionIndex = skeleton.numPoints() - 1,
-  };
-
-  rotationSelections.emplace(ThunderAutoTrajectoryPosition(static_cast<double>(skeleton.numPoints() - 1)),
-                             endRotationSelection);
-
-  return rotationSelections;
-}
-
-std::multimap<ThunderAutoTrajectoryPosition, PropertiesPage::TrajectoryItemSelection<std::string>>
-PropertiesPage::GetAllActionSelections(const ThunderAutoTrajectorySkeleton& skeleton) {
-  std::multimap<ThunderAutoTrajectoryPosition, PropertiesPage::TrajectoryItemSelection<std::string>>
-      actionSelections;
-
-  if (skeleton.hasStartAction()) {
-    PropertiesPage::TrajectoryItemSelection<std::string> startActionSelection{
-        .item = "<start> " + skeleton.startAction(),
-        .editorLocked = skeleton.front().isEditorLocked(),
-        .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT,
-        .selectionIndex = 0,
-    };
-
-    actionSelections.emplace(ThunderAutoTrajectoryPosition(0.0), startActionSelection);
-  }
-
-  const ThunderAutoPositionedTrajectoryItemList<ThunderAutoTrajectoryAction>& actionTargets =
-      skeleton.actions();
-
-  size_t actionIndex = 0;
-  for (const auto& [position, action] : actionTargets) {
-    PropertiesPage::TrajectoryItemSelection<std::string> actionSelection{
-        .item = action.action,
-        .editorLocked = action.editorLocked,
-        .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::ACTION,
-        .selectionIndex = actionIndex,
-    };
-
-    actionSelections.emplace(position, actionSelection);
-
-    actionIndex++;
-  }
-
-  if (skeleton.numPoints() > 2) {
-    size_t waypointIndex = 1;
-    for (auto waypointIt = std::next(skeleton.begin()); waypointIt != std::prev(skeleton.end());
-         ++waypointIt, ++waypointIndex) {
-      if (waypointIt->isStopped() && waypointIt->hasStopAction()) {
-        PropertiesPage::TrajectoryItemSelection<std::string> acitionSelection{
-            .item = "<stop> " + waypointIt->stopAction(),
-            .editorLocked = waypointIt->isEditorLocked(),
-            .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT,
-            .selectionIndex = waypointIndex,
-        };
-
-        actionSelections.emplace(ThunderAutoTrajectoryPosition(static_cast<double>(waypointIndex)),
-                                 acitionSelection);
-      }
-    }
-  }
-
-  if (skeleton.hasEndAction()) {
-    PropertiesPage::TrajectoryItemSelection<std::string> endActionSelection{
-        .item = "<end> " + skeleton.endAction(),
-        .editorLocked = skeleton.back().isEditorLocked(),
-        .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT,
-        .selectionIndex = skeleton.numPoints() - 1,
-    };
-
-    actionSelections.emplace(ThunderAutoTrajectoryPosition(static_cast<double>(skeleton.numPoints() - 1)),
-                             endActionSelection);
-  }
-
-  return actionSelections;
-}
-
-bool PropertiesPage::presentIconButton(const char* icon, float size, bool isGrayedOut) {
-  const ImGuiStyle& style = ImGui::GetStyle();
-
-  auto scopedButtonColor = ImGui::Scoped::StyleColor(ImGuiCol_Button, 0);
-  auto scopedButtonHoverColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonHovered, 0);
-  auto scopedButtonActiveColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonActive, 0);
-  auto scopedBorderColor = ImGui::Scoped::StyleColor(ImGuiCol_Border, 0);
-  auto scopedTextColor = ImGui::Scoped::StyleColor(
-      ImGuiCol_Text, style.Colors[isGrayedOut ? ImGuiCol_TextDisabled : ImGuiCol_Text]);
-
-  return ImGui::Button(icon, ImVec2(size, size));
-}
-
 bool PropertiesPage::presentActionProperty(const char* name,
                                            const char* tooltip,
                                            std::function<const std::string&()> getName,
@@ -1989,37 +1748,47 @@ bool PropertiesPage::presentActionProperty(const char* name,
                                            bool includeNoneOption,
                                            const ThunderAutoProjectState& state) {
   auto scopedField = ImGui::ScopedField::Builder(name).tooltip(tooltip).build();
+  return presentActionCombo(fmt::format("##{} Name", name).c_str(), getName, setName, includeNoneOption,
+                            state);
+}
 
-  std::string currentName = getName();
-  if (currentName.empty()) {
-    currentName = "<none>";
-  }
-  bool changed = false;
+bool PropertiesPage::presentActionCombo(const char* id,
+                                        std::function<const std::string&()> getName,
+                                        std::function<void(const std::string&)> setName,
+                                        bool includeNoneOption,
+                                        const ThunderAutoProjectState& state) {
+  const std::string currentName = getName();
+  std::optional<std::string> newName;
 
-  std::string comboID = fmt::format("##{} Name", name);
-  if (auto scopedCombo = ImGui::Scoped::Combo(comboID.c_str(), currentName.c_str())) {
+  if (auto scopedCombo = ImGui::Scoped::Combo(id, currentName.empty() ? "<none>" : currentName.c_str())) {
     if (includeNoneOption) {
-      if (ImGui::Selectable("<none>", currentName.empty()) && !currentName.empty()) {
-        setName("");
-        changed = true;
+      if (ImGui::Selectable("<none>", currentName.empty())) {
+        newName = "";
       }
-
       if (!state.actionsOrder.empty()) {
         ImGui::Separator();
       }
     }
 
     for (const std::string& name : state.actionsOrder) {
-      bool isNameSelected = (name == currentName);
-      if (ImGui::Selectable(name.c_str(), isNameSelected) && !isNameSelected) {
-        setName(name);
-        changed = true;
-        break;
+      if (ImGui::Selectable(name.c_str(), name == currentName)) {
+        newName = name;
       }
     }
   }
 
-  return changed;
+  // Actions can also be dragged here.
+  if (auto scopedDragTarget = ImGui::Scoped::DragDropTarget()) {
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("Action")) {
+      newName = static_cast<const char*>(payload->Data);
+    }
+  }
+
+  if (!newName || *newName == currentName) {
+    return false;
+  }
+  setName(*newName);
+  return true;
 }
 
 bool PropertiesPage::presentTrajectoryProperty(const char* name,
@@ -2190,6 +1959,30 @@ bool PropertiesPage::presentSlider(const char* id,
   }
 
   return active;
+}
+
+bool PropertiesPage::presentSliderPair(const SliderPairItem& first,
+                                       const SliderPairItem& second,
+                                       float speed,
+                                       const char* format) {
+  auto scopedSpacingX = ImGui::Scoped::StyleVarX(ImGuiStyleVar_ItemSpacing, 0.f);
+
+  const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+  const float width = std::floor((ImGui::GetContentRegionAvail().x - spacing) / 2.f);
+  const ImVec2 buttonSize(ImGui::GetFrameHeight(), ImGui::GetFrameHeight());
+
+  bool changed = false;
+  for (const SliderPairItem* item : {&first, &second}) {
+    if (item == &second) {
+      ImGui::SameLine(0.f, spacing);
+    }
+    presentColoredUnclickableButton(item->label, buttonSize, item->color);
+    ImGui::SetItemTooltip("%s", item->tooltip);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(item == &first ? width - buttonSize.x : ImGui::GetContentRegionAvail().x);
+    changed |= presentSlider(item->id, item->value, speed, format);
+  }
+  return changed;
 }
 
 void PropertiesPage::presentColoredUnclickableButton(const char* label, ImVec2 size, const ImColor& color) {

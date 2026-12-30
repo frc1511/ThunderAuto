@@ -174,11 +174,9 @@ void Graphics::updateUIScale(double scale) {
   style.UserSizes[UISIZE_AUTO_MODE_STEP_NUMBER_RADIUS] = 8.f;
   // Trajectory Manager page sizes
   // Properties page sizes
-  style.UserSizes[UISIZE_PROPERTIES_PAGE_TRAJECTORY_ITEM_LIST_CHILD_WINDOW_START_SIZE_Y] = 200.f;
+  style.UserSizes[UISIZE_PROPERTIES_PAGE_TRAJECTORY_ITEM_LIST_CHILD_WINDOW_MAX_SIZE_Y] = 200.f;
   style.UserSizes[UISIZE_PROPERTIES_PAGE_AUTO_MODE_STEP_LIST_CHILD_WINDOW_MIN_SIZE_Y] = 250.f;
   style.UserSizes[UISIZE_PROPERTIES_PAGE_ACTIONS_LIST_CHILD_WINDOW_START_SIZE_Y] = 50.f;
-  // Actions page sizes
-  style.UserSizes[UISIZE_ACTIONS_PAGE_ACTIONS_GROUP_CHILD_WINDOW_START_SIZE_Y] = 75.f;
   // New Action popup sizes
   style.UserSizes[UISIZE_NEW_ACTION_POPUP_CHILD_WINDOW_START_SIZE_Y] = 105.f;
   // Other sizes

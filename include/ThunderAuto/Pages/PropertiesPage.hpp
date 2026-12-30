@@ -13,6 +13,32 @@ using namespace thunder::core;
 class App;
 
 class PropertiesPage : public Page {
+ public:
+  // What's shown in the list of trajectory items.
+  enum class TrajectoryItemType {
+    POINTS,
+    ROTATIONS,
+    ACTIONS,
+  };
+
+  // Something that's part of a trajectory, and how it's shown in the list.
+  struct TrajectoryItem {
+    ThunderAutoTrajectoryEditorState::TrajectorySelection selection;
+    size_t selectionIndex;
+    double position;
+    std::string text;
+    std::string pointName = "";  // Start, Stop, or End
+    std::string linkName = "";
+    bool isLocked = false;
+  };
+
+  /**
+   * Get everything that's in one of the lists, sorted by position.
+   */
+  static std::vector<TrajectoryItem> GetTrajectoryItems(const ThunderAutoTrajectorySkeleton& skeleton,
+                                                        TrajectoryItemType type);
+
+ private:
   DocumentEditManager& m_history;
 
   EditorPage& m_editorPage;
@@ -36,6 +62,12 @@ class PropertiesPage : public Page {
 
   // Everything that's wrong with the current auto mode.
   std::vector<AutoModeProblem> m_autoModeProblems;
+
+  TrajectoryItemType m_trajectoryItemType = TrajectoryItemType::POINTS;
+
+  // To notice when something else is selected in a trajectory, and scroll to it.
+  ThunderAutoTrajectoryEditorState m_lastTrajectoryEditorState;
+  bool m_isRevealingTrajectoryItem = false;
 
   // Whether to scroll to the selected step the next time that the steps are drawn.
   bool m_shouldRevealSelectedStep = false;
@@ -67,6 +99,11 @@ class PropertiesPage : public Page {
   void presentTrajectoryProperties(ThunderAutoProjectState& state);
 
   void presentTrajectoryItemList(ThunderAutoProjectState& state);
+  void presentTrajectoryItems(const std::vector<TrajectoryItem>& items, ThunderAutoProjectState& state);
+
+  // Returns whether anything other than the selection was changed.
+  bool presentTrajectoryItem(const TrajectoryItem& item, ThunderAutoProjectState& state);
+
   void presentTrajectorySelectedItemProperties(ThunderAutoProjectState& state);
 
   void presentTrajectorySelectedPointProperties(ThunderAutoProjectState& state);
@@ -80,6 +117,7 @@ class PropertiesPage : public Page {
                                             bool isFirstPoint,
                                             bool isLastPoint,
                                             wpi::units::meters_per_second_t maxLinearVelocitySetting);
+  bool presentPointStopProperty(ThunderAutoTrajectorySkeletonWaypoint& point);
   bool presentPointLinkProperty(ThunderAutoTrajectorySkeletonWaypoint& point);
 
   // Present some rotation property with the given name and get/set rotation functions.
@@ -87,19 +125,17 @@ class PropertiesPage : public Page {
                                std::function<CanonicalAngle()> getRotation,
                                std::function<void(CanonicalAngle)> setRotation);
 
-  bool presentTrajectoryStartBehaviorLinkProperty(ThunderAutoTrajectorySkeleton& skeleton);
-  bool presentTrajectoryEndBehaviorLinkProperty(ThunderAutoTrajectorySkeleton& skeleton);
+  bool presentRotationSlider(const char* id,
+                             std::function<CanonicalAngle()> getRotation,
+                             std::function<void(CanonicalAngle)> setRotation);
+
+  // Present a button to edit a link. Returns true if it was clicked.
+  static bool presentLinkButton(const std::string& linkName);
 
   bool presentPointStopRotationProperty(ThunderAutoTrajectorySkeletonWaypoint& point);
-  bool presentTrajectoryStartRotationProperty(ThunderAutoTrajectorySkeleton& skeleton);
-  bool presentTrajectoryEndRotationProperty(ThunderAutoTrajectorySkeleton& skeleton);
 
   bool presentPointStopActionProperty(ThunderAutoTrajectorySkeletonWaypoint& point,
                                       const ThunderAutoProjectState& state);
-  bool presentTrajectoryStartActionProperty(ThunderAutoTrajectorySkeleton& skeleton,
-                                            const ThunderAutoProjectState& state);
-  bool presentTrajectoryEndActionProperty(ThunderAutoTrajectorySkeleton& skeleton,
-                                          const ThunderAutoProjectState& state);
 
   void presentTrajectorySelectedRotationProperties(ThunderAutoProjectState& state);
   void presentTrajectorySelectedActionProperties(ThunderAutoProjectState& state);
@@ -178,15 +214,18 @@ class PropertiesPage : public Page {
 
   void presentAutoModeSpeedConstraintProperties(ThunderAutoProjectState& state);
 
-  // Present a button that's only an icon, without a background.
-  static bool presentIconButton(const char* icon, float size, bool isGrayedOut);
-
   static bool presentActionProperty(const char* name,
                                     const char* tooltip,
                                     std::function<const std::string&()> getName,
                                     std::function<void(const std::string&)> setName,
                                     bool includeNoneOption,
                                     const ThunderAutoProjectState& state);
+
+  static bool presentActionCombo(const char* id,
+                                 std::function<const std::string&()> getName,
+                                 std::function<void(const std::string&)> setName,
+                                 bool includeNoneOption,
+                                 const ThunderAutoProjectState& state);
 
   static bool presentTrajectoryProperty(const char* name,
                                         const char* tooltip,
@@ -208,23 +247,23 @@ class PropertiesPage : public Page {
                      const char* format = "%.2f",
                      bool* isFinished = nullptr);
 
+  struct SliderPairItem {
+    const char* label;
+    const char* tooltip;
+    const char* id;
+    ImColor color;
+    double& value;
+  };
+
+  // Present two sliders next to each other, with a small label on each one.
+  bool presentSliderPair(const SliderPairItem& first,
+                         const SliderPairItem& second,
+                         float speed,
+                         const char* format);
+
   static void presentColoredUnclickableButton(const char* label, ImVec2 size, const ImColor& color);
 
   static void presentSeparatorText(const char* text);
-
-  template <typename T>
-  struct TrajectoryItemSelection {
-    T item;
-    bool editorLocked;
-    ThunderAutoTrajectoryEditorState::TrajectorySelection trajectorySelection;
-    size_t selectionIndex;
-  };
-
-  static std::map<ThunderAutoTrajectoryPosition, TrajectoryItemSelection<CanonicalAngle>>
-  GetAllRotationSelections(const ThunderAutoTrajectorySkeleton& skeleton);
-
-  static std::multimap<ThunderAutoTrajectoryPosition, TrajectoryItemSelection<std::string>>
-  GetAllActionSelections(const ThunderAutoTrajectorySkeleton& skeleton);
 
  private:
   Event m_event = Event::NONE;

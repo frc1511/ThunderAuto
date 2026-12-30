@@ -34,6 +34,8 @@ class PageTestFixture : public ImGuiTestFixture {
     ImGui::GetIO().ConfigWindowsMoveFromTitleBarOnly = true;
   }
 
+  bool isUnsaved() const { return m_history.isUnsaved(); }
+
   void open(Page& page, const ThunderAutoProjectState& state) {
     m_history.reset(state);
     setPresentFunc([&page]() {
@@ -52,8 +54,8 @@ TEST_CASE_METHOD(PageTestFixture, "ActionsPage.DeletesExpandedGroup", "[ActionsP
   ActionsPage page(history);
   open(page, state);
 
-  click({"Actions", {"Group"}});
-  click({"Actions", {"Group"}}, ImGuiMouseButton_Right);
+  click({"Actions List", {"Group", "###Action"}});
+  click({"Actions List", {"Group", "###Action"}}, ImGuiMouseButton_Right);
   click({"##Popup", {ICON_LC_TRASH "  Delete"}});
 
   CHECK(history.currentState().actionsOrder == std::vector<std::string>{"A", "B"});
@@ -61,6 +63,318 @@ TEST_CASE_METHOD(PageTestFixture, "ActionsPage.DeletesExpandedGroup", "[ActionsP
 
   history.undo();
   CHECK(history.currentState() == state);
+}
+
+// Commands "A", "B", "C", and "D", and a group that contains "A" and "B".
+static ThunderAutoProjectState MakeActionsState() {
+  ThunderAutoProjectState state;
+  for (const char* name : {"A", "B", "C", "D"}) {
+    state.addAction(name, ThunderAutoAction(ThunderAutoActionType::COMMAND));
+  }
+  state.addAction("Group", ThunderAutoAction(ThunderAutoActionType::SEQUENTIAL_ACTION_GROUP, {"A", "B"}));
+  return state;
+}
+
+TEST_CASE_METHOD(PageTestFixture, "ActionsPage.AddsAndRemovesGroupActions", "[ActionsPage]") {
+  const ThunderAutoProjectState state = MakeActionsState();
+  ActionsPage page(history);
+  open(page, state);
+
+  auto groupActions = [&]() { return history.currentState().getAction("Group").actionGroup(); };
+
+  // The group expands to show what was added.
+  click({"Actions List", {"Group", ICON_LC_PLUS}});
+  click({"##Popup", {"C", "###Add"}});
+  CHECK(groupActions() == std::vector<std::string>{"A", "B", "C"});
+
+  // Actions that are already in the group can't be added again, and neither can the group itself.
+  click({"Actions List", {"Group", "###Action", ICON_LC_PLUS}});
+  click({"##Popup", {"A", "###Add"}});
+  click({"##Popup", {"Group", "###Add"}});
+  CHECK(groupActions() == std::vector<std::string>{"A", "B", "C"});
+  click({"##Popup", {"D", "###Add"}});
+  CHECK(groupActions() == std::vector<std::string>{"A", "B", "C", "D"});
+
+  click({"Actions List", {"Group", "###Action", "B", "###Group Action", ICON_LC_X}});
+  CHECK(groupActions() == std::vector<std::string>{"A", "C", "D"});
+  CHECK(history.currentState().actions.contains("B"));
+
+  history.undo();
+  history.undo();
+  history.undo();
+  CHECK(history.currentState() == state);
+}
+
+TEST_CASE_METHOD(PageTestFixture, "ActionsPage.DropsActions", "[ActionsPage]") {
+  using Names = std::vector<std::string>;
+
+  ThunderAutoProjectState state = MakeActionsState();
+  state.addAction("Outer", ThunderAutoAction(ThunderAutoActionType::CONCURRENT_ACTION_GROUP, {"Group"}));
+  ActionsPage page(history);
+  open(page, state);
+
+  auto order = [&]() { return history.currentState().actionsOrder; };
+  auto groupActions = [&]() { return history.currentState().getAction("Group").actionGroup(); };
+  auto action = [](const std::string& name) { return ItemPath{"Actions List", {name, "###Action"}}; };
+  auto groupAction = [](const std::string& name) {
+    return ItemPath{"Actions List", {"Group", "###Action", name, "###Group Action"}};
+  };
+
+  SECTION("Before another action") {
+    drag(action("C"), action("A"), 0.1f);
+    CHECK(order() == Names{"C", "A", "B", "D", "Group", "Outer"});
+  }
+  SECTION("After another action") {
+    drag(action("A"), action("C"), 0.9f);
+    CHECK(order() == Names{"B", "C", "A", "D", "Group", "Outer"});
+  }
+  SECTION("Where it already is") {
+    drag(action("A"), action("B"), 0.1f);
+    CHECK(history.currentState() == state);
+    CHECK_FALSE(isUnsaved());
+  }
+  SECTION("Before a group") {
+    drag(action("A"), action("Group"), 0.1f);
+    CHECK(order() == Names{"B", "C", "D", "A", "Group", "Outer"});
+    CHECK(groupActions() == Names{"A", "B"});
+  }
+  SECTION("Below the last action") {
+    const ItemBounds bounds = findItem(action("Outer"));
+    drag(action("A"), ImVec2(bounds.x, bounds.maxY + 5.f));
+    CHECK(order() == Names{"B", "C", "D", "Group", "Outer", "A"});
+  }
+  SECTION("Into a group") {
+    drag(action("C"), action("Group"));
+    CHECK(groupActions() == Names{"A", "B", "C"});
+    CHECK(order() == state.actionsOrder);
+  }
+  SECTION("Between the actions of a group") {
+    click(action("Group"));
+    drag(action("C"), groupAction("B"), 0.1f);
+    CHECK(groupActions() == Names{"A", "C", "B"});
+
+    // Actions in a group can be moved in the same way.
+    drag(groupAction("A"), groupAction("B"), 0.9f);
+    CHECK(groupActions() == Names{"C", "B", "A"});
+    drag(groupAction("A"), groupAction("C"), 0.1f);
+    CHECK(groupActions() == Names{"A", "C", "B"});
+    CHECK(order() == state.actionsOrder);
+  }
+  SECTION("Into a group that would contain itself") {
+    ActionsPage::Event event = ActionsPage::Event::NONE;
+    setPresentFunc([&]() {
+      bool isRunning = true;
+      page.present(&isRunning);
+      if (page.lastPresentEvent() != ActionsPage::Event::NONE) {
+        event = page.lastPresentEvent();
+      }
+    });
+    drag(action("Outer"), action("Group"));
+    CHECK(event == ActionsPage::Event::INVALID_OPERATION_RECURSIVE_ACTION);
+    CHECK(history.currentState() == state);
+    CHECK_FALSE(isUnsaved());
+  }
+}
+
+TEST_CASE_METHOD(PageTestFixture, "ActionsPage.ChangesType", "[ActionsPage]") {
+  ActionsPage page(history);
+  open(page, MakeActionsState());
+
+  auto changeType = [&](const ItemPath& menuButton, ThunderAutoActionType type) {
+    click(menuButton);
+    click({"##Popup", {ICON_LC_PAPERCLIP "  Type"}});
+    click({"##Menu_", {ThunderAutoActionTypeToString(type)}});
+  };
+
+  // Groups keep their actions if they stay a group.
+  changeType({"Actions List", {"Group", ICON_LC_ELLIPSIS_VERTICAL}},
+             ThunderAutoActionType::CONCURRENT_ACTION_GROUP);
+  CHECK(history.currentState().getAction("Group") ==
+        ThunderAutoAction(ThunderAutoActionType::CONCURRENT_ACTION_GROUP, {"A", "B"}));
+
+  // A new group expands, so that actions can be dropped into it.
+  changeType({"Actions List", {"C", "###Action", ICON_LC_ELLIPSIS_VERTICAL}},
+             ThunderAutoActionType::SEQUENTIAL_ACTION_GROUP);
+  CHECK(history.currentState().getAction("C") ==
+        ThunderAutoAction(ThunderAutoActionType::SEQUENTIAL_ACTION_GROUP));
+  const ItemBounds bounds = findItem({"Actions List", {"C", "###Action"}});
+  drag({"Actions List", {"D", "###Action"}}, ImVec2(bounds.x + 20.f, bounds.maxY + 10.f));
+  CHECK(history.currentState().getAction("C").actionGroup() == std::vector<std::string>{"D"});
+}
+
+using TrajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection;
+
+// A trajectory with four points, with rotations and actions between them.
+static ThunderAutoProjectState MakeTrajectoryState() {
+  ThunderAutoProjectState state;
+  state.addAction("A", ThunderAutoAction(ThunderAutoActionType::COMMAND));
+  state.addAction("B", ThunderAutoAction(ThunderAutoActionType::COMMAND));
+
+  ThunderAutoTrajectorySkeleton& trajectory = state.trajectories["Trajectory"] =
+      ThunderAutoTrajectorySkeleton({{Point2d(1_m, 1_m), 0_deg, {}},
+                                     {Point2d(2_m, 2_m), 0_deg, {}},
+                                     {Point2d(3_m, 2_m), 0_deg, {}},
+                                     {Point2d(4_m, 1_m), 0_deg, {}}},
+                                    30_deg, 120_deg);
+  trajectory.rotations().add(0.5, ThunderAutoTrajectoryRotation(45_deg));
+  trajectory.actions().add(1.5, ThunderAutoTrajectoryAction("A"));
+
+  state.editorState.view = ThunderAutoEditorState::View::TRAJECTORY;
+  state.editorState.trajectoryEditorState.currentTrajectoryName = "Trajectory";
+  return state;
+}
+
+TEST_CASE("PropertiesPage.ListsTrajectoryItems", "[PropertiesPage]") {
+  using enum PropertiesPage::TrajectoryItemType;
+
+  ThunderAutoProjectState state = MakeTrajectoryState();
+  ThunderAutoTrajectorySkeleton& trajectory = state.currentTrajectory();
+
+  // How the items are displayed: position, text, name of the point, and link.
+  auto items = [&](PropertiesPage::TrajectoryItemType type) {
+    std::vector<std::string> result;
+    for (const auto& item : PropertiesPage::GetTrajectoryItems(trajectory, type)) {
+      result.push_back(
+          fmt::format("{:.1f}|{}|{}|{}", item.position, item.text, item.pointName, item.linkName));
+    }
+    return result;
+  };
+  using Items = std::vector<std::string>;
+
+  CHECK(items(ROTATIONS) == Items{"0.0|30°|Start|", "0.5|45°||", "3.0|120°|End|"});
+  CHECK(items(ACTIONS) == Items{"1.5|A||"});
+
+  trajectory.getPoint(1).setMaxVelocityOverride(0_mps);
+  trajectory.getPoint(1).setStopRotation(60_deg);
+  trajectory.getPoint(1).setStopAction("B");
+  trajectory.setEndAction("A");
+  trajectory.setStartBehaviorLinkName("Link");
+
+  CHECK(items(POINTS) == Items{"0.0|1.00 m, 1.00 m|Start|Link", "1.0|2.00 m, 2.00 m|Stop|",
+                               "2.0|3.00 m, 2.00 m||", "3.0|4.00 m, 1.00 m|End|"});
+  CHECK(items(ROTATIONS) == Items{"0.0|30°|Start|Link", "0.5|45°||", "1.0|60°|Stop|", "3.0|120°|End|"});
+  CHECK(items(ACTIONS) == Items{"1.0|B|Stop|", "1.5|A||", "3.0|A|End|"});
+}
+
+TEST_CASE_METHOD(PageTestFixture, "PropertiesPage.ShowsSelectedTrajectoryItem", "[PropertiesPage]") {
+  ImGui::GetStyle().UserSizes[UISIZE_PROPERTIES_PAGE_START_HEIGHT] = 700.f;
+
+  EditorPage editorPage(history);
+  PropertiesPage page(history, editorPage);
+  page.setup(settings);
+  open(page, MakeTrajectoryState());
+
+  auto select = [&](TrajectorySelection selection, size_t index) {
+    ThunderAutoProjectState state = history.currentState();
+    state.editorState.trajectoryEditorState.trajectorySelection = selection;
+    state.editorState.trajectoryEditorState.selectionIndex = index;
+    history.addState(state, false);
+    runFrames(3);
+  };
+  auto isSelected = [&](TrajectorySelection selection, size_t index) {
+    const ThunderAutoTrajectoryEditorState& editorState =
+        history.currentState().editorState.trajectoryEditorState;
+    return editorState.trajectorySelection == selection && editorState.selectionIndex == index;
+  };
+
+  // Selecting something in the editor switches to the list that it's in. The end is the last rotation.
+  select(TrajectorySelection::ROTATION, 0);
+  click({"Trajectory Items Child Window", {2, "##Item"}});
+  CHECK(isSelected(TrajectorySelection::WAYPOINT, 3));
+
+  // The start is also in the list of rotations, so the list stays the same.
+  select(TrajectorySelection::WAYPOINT, 0);
+  click({"Trajectory Items Child Window", {1, "##Item"}});
+  CHECK(isSelected(TrajectorySelection::ROTATION, 0));
+
+  // Other points aren't.
+  select(TrajectorySelection::WAYPOINT, 1);
+  click({"Trajectory Items Child Window", {2, "##Item"}});
+  CHECK(isSelected(TrajectorySelection::WAYPOINT, 2));
+
+  select(TrajectorySelection::ACTION, 0);
+  click({"Properties", {"Trajectory Items List", "TrajectoryItems", "Points"}});
+  click({"Trajectory Items Child Window", {1, "##Item"}});
+  CHECK(isSelected(TrajectorySelection::WAYPOINT, 1));
+}
+
+TEST_CASE_METHOD(PageTestFixture, "PropertiesPage.HandlesStoppingAtPoint", "[PropertiesPage]") {
+  ThunderAutoProjectState state = MakeTrajectoryState();
+  state.editorState.trajectoryEditorState.trajectorySelection = TrajectorySelection::WAYPOINT;
+  state.editorState.trajectoryEditorState.selectionIndex = 1;
+
+  ImGui::GetStyle().UserSizes[UISIZE_PROPERTIES_PAGE_START_HEIGHT] = 700.f;
+
+  EditorPage editorPage(history);
+  PropertiesPage page(history, editorPage);
+  page.setup(settings);
+  open(page, state);
+
+  const ItemPath stopCheckbox{"Properties",
+                              {"Selected Trajectory Item Properties", "Stop Here", "##Stop Here"}};
+  auto point = [&]() { return history.currentState().currentTrajectory().getPoint(1); };
+
+  click(stopCheckbox);
+  CHECK(point().isStopped());
+
+  click({"Properties", {"Selected Trajectory Item Properties", "Stop Action", "##Stop Action Name"}});
+  click({"##Combo_", {"B"}});
+  CHECK(point().stopAction() == "B");
+
+  // Nothing is left over from stopping.
+  click(stopCheckbox);
+  CHECK_FALSE(point().isStopped());
+  CHECK_FALSE(point().hasMaxVelocityOverride());
+  CHECK(point().stopAction().empty());
+
+  // Reducing the velocity as far as possible doesn't stop.
+  click(
+      {"Properties", {"Selected Trajectory Item Properties", "Velocity Override", "##Do Velocity Override"}});
+  REQUIRE(point().hasMaxVelocityOverride());
+  const ItemPath slider{"Properties",
+                        {"Selected Trajectory Item Properties", "Velocity Override", "##Velocity Override"}};
+  const ItemBounds bounds = findItem(slider);
+  drag(slider, ImVec2(bounds.x - 1000.f, bounds.minY + 2.f));
+  CHECK_FALSE(point().isStopped());
+  CHECK_THAT(point().maxVelocityOverride().value().value(), WithinAbs(0.01, 1e-6));
+}
+
+TEST_CASE_METHOD(PageTestFixture, "PropertiesPage.HandlesStartAndEndProperties", "[PropertiesPage]") {
+  ImGui::GetStyle().UserSizes[UISIZE_PROPERTIES_PAGE_START_HEIGHT] = 700.f;
+
+  EditorPage editorPage(history);
+  PropertiesPage page(history, editorPage);
+  page.setup(settings);
+  open(page, MakeTrajectoryState());
+
+  std::vector<PropertiesPage::Event> events;
+  setPresentFunc([&]() {
+    bool isRunning = true;
+    page.present(&isRunning);
+    if (page.lastPresentEvent() != PropertiesPage::Event::NONE) {
+      events.push_back(page.lastPresentEvent());
+    }
+  });
+
+  auto clickCell = [&](const std::string& row, const std::string& column, const std::string& label) {
+    click({"Properties", {"Trajectory Other Properties", "Start and End", row, column, label}});
+  };
+
+  clickCell("Action", "Start", "##Action");
+  click({"##Combo_", {"A"}});
+  clickCell("Action", "End", "##Action");
+  click({"##Combo_", {"B"}});
+  CHECK(history.currentState().currentTrajectory().startAction() == "A");
+  CHECK(history.currentState().currentTrajectory().endAction() == "B");
+
+  clickCell("Action", "End", "##Action");
+  click({"##Combo_", {"<none>"}});
+  CHECK(history.currentState().currentTrajectory().endAction().empty());
+
+  clickCell("Link", "Start", "###Link");
+  clickCell("Link", "End", "###Link");
+  CHECK(events == std::vector<PropertiesPage::Event>{PropertiesPage::Event::TRAJECTORY_START_BEHAVIOR_LINK,
+                                                     PropertiesPage::Event::TRAJECTORY_END_BEHAVIOR_LINK});
 }
 
 TEST_CASE_METHOD(PageTestFixture, "PropertiesPage.ListsStartAndEndRotation", "[PropertiesPage]") {
@@ -81,10 +395,9 @@ TEST_CASE_METHOD(PageTestFixture, "PropertiesPage.ListsStartAndEndRotation", "[P
   auto selectedIndex = [this]() {
     return history.currentState().editorState.trajectoryEditorState.selectionIndex;
   };
-  // The rotation is part of the name.
-  click({"Trajectory Items Child Window", {1, "1.00:    120 deg"}});
+  click({"Trajectory Items Child Window", {1, "##Item"}});
   CHECK(selectedIndex() == 1);
-  click({"Trajectory Items Child Window", {0, "0.00:    30 deg"}});
+  click({"Trajectory Items Child Window", {0, "##Item"}});
   CHECK(selectedIndex() == 0);
 }
 

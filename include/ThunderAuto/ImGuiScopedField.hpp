@@ -7,6 +7,24 @@
 namespace ImGui {
 
 /**
+ * Name of a field, with an optional tooltip.
+ */
+inline void FieldLabel(const char* text, const char* tooltip = nullptr) {
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text("%s", text);
+  if (tooltip) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (ImGui::BeginItemTooltip()) {
+      ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
+      ImGui::TextUnformatted(tooltip);
+      ImGui::PopTextWrapPos();
+      ImGui::EndTooltip();
+    }
+  }
+}
+
+/**
  * Creates two columns. This object presents the leftmost as text with a given name. The rightmost field is
  * presented by the user during the rest of this object's lifetime.
  */
@@ -29,20 +47,7 @@ class ScopedField final {
     ScopedField build() {
       LeftColumnBuildFunc buildLeft = m_leftColumnBuildFunc;
       if (!buildLeft) {
-        buildLeft = [&]() {
-          ImGui::AlignTextToFramePadding();
-          ImGui::Text("%s", m_text);
-          if (m_tooltip) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("(?)");
-            if (ImGui::BeginItemTooltip()) {
-              ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
-              ImGui::TextUnformatted(m_tooltip);
-              ImGui::PopTextWrapPos();
-              ImGui::EndTooltip();
-            }
-          }
-        };
+        buildLeft = [&]() { FieldLabel(m_text, m_tooltip); };
       }
 
       float leftWidth = m_leftColumnWidth;
