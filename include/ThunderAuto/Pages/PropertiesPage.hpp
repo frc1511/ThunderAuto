@@ -52,7 +52,7 @@ class PropertiesPage : public Page {
   bool presentPointVelocityOverrideProperty(ThunderAutoTrajectorySkeletonWaypoint& point,
                                             bool isFirstPoint,
                                             bool isLastPoint,
-                                            units::meters_per_second_t maxLinearVelocitySetting);
+                                            wpi::units::meters_per_second_t maxLinearVelocitySetting);
   bool presentPointLinkProperty(ThunderAutoTrajectorySkeletonWaypoint& point);
 
   // Present some rotation property with the given name and get/set rotation functions.
@@ -89,14 +89,14 @@ class PropertiesPage : public Page {
   bool drawAutoModeStepTreeNode(const ThunderAutoModeStepPath& path,
                                 std::unique_ptr<ThunderAutoModeStep>& step,
                                 const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
-                                std::optional<frc::Pose2d> previousStepEndPose,
+                                std::optional<wpi::math::Pose2d> previousStepEndPose,
                                 bool isFirstTrajectoryStep,
                                 bool isLastTrajectoryStep,
                                 ThunderAutoProjectState& state);
   bool drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPath& path,
                              std::list<std::unique_ptr<ThunderAutoModeStep>>& steps,
                              const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
-                             std::optional<frc::Pose2d> previousStepEndPose,
+                             std::optional<wpi::math::Pose2d> previousStepEndPose,
                              bool isFirstTrajectoryStep,
                              bool isLastTrajectoryStep,
                              ThunderAutoProjectState& state);

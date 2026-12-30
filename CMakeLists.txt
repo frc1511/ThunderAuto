@@ -133,7 +133,7 @@ endif()
 ###
 
 enable_language(CXX)
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED YES)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -142,7 +142,7 @@ if(THUNDERAUTO_MACOS)
   set(CMAKE_OBJC_STANDARD 11)
   set(CMAKE_OBJC_STANDARD_REQUIRED YES)
   set(CMAKE_OBJC_EXTENSIONS OFF)
-  
+
   enable_language(OBJCXX)
   set(CMAKE_OBJCXX_STANDARD 20)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED YES)
@@ -286,7 +286,7 @@ target_link_libraries(${PROJECT_NAME} stb_image)
 FetchContent_Declare(
   IconFontCppHeaders
   GIT_REPOSITORY https://github.com/juliettef/IconFontCppHeaders.git
-  GIT_TAG 88dea3c
+  GIT_TAG 210b5a399a64270674560d633638952d1e8d804d
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(IconFontCppHeaders)
@@ -358,4 +358,3 @@ build_resource("${THUNDERAUTO_RES_DIR}/fonts/Roboto/Roboto-Bold.ttf"          "R
 build_resource("${THUNDERAUTO_RES_DIR}/fonts/Ubuntu/Ubuntu-Regular.ttf"       "Ubuntu_Regular_ttf")
 build_resource("${THUNDERAUTO_RES_DIR}/fonts/Ubuntu/Ubuntu-Bold.ttf"          "Ubuntu_Bold_ttf")
 build_resource("${THUNDERAUTO_RES_DIR}/fonts/LucideIcons/lucide.ttf"          "Lucide_ttf")
-

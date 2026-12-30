@@ -6,7 +6,7 @@
 #include <imgui.h>
 #include <imgui_raii.h>
 #include <imgui_internal.h>
-#include <fmt/format.h>
+#include <spdlog/fmt/fmt.h>
 #include <stb_image.h>
 
 static const ImColor kFieldBoundsWidgetColor = ImColor(252, 186, 3, 255);
@@ -130,7 +130,7 @@ void NewFieldPopup::present(bool* running) {
               static_cast<double>(m_fieldTexture->width()) / static_cast<double>(m_fieldTexture->height());
 
           Rect rect{Vec2(0.0, 0.0), Vec2(1.0, 1.0)};
-          Measurement2d size{units::meter_t(m_fieldWidth), units::meter_t(m_fieldLength)};
+          Measurement2d size{wpi::units::meter_t(m_fieldWidth), wpi::units::meter_t(m_fieldLength)};
 
           m_field = ThunderAutoFieldImage(imagePath, rect, size);
 

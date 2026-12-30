@@ -6,7 +6,7 @@
 #include <IconsLucide.h>
 #include <imgui.h>
 #include <imgui_raii.h>
-#include <fmt/format.h>
+#include <spdlog/fmt/fmt.h>
 
 void NewProjectPopup::present(bool* running) {
   ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), false, ImVec2(0.5f, 0.5f));
@@ -207,7 +207,7 @@ void NewProjectPopup::present(bool* running) {
       DriveControllerType drivetrain = static_cast<DriveControllerType>(m_selectedControllerOptionIndex);
       m_project.driveController = drivetrain;
 
-      m_project.robotSize = {units::meter_t(m_robotLength), units::meter_t(m_robotWidth)};
+      m_project.robotSize = {wpi::units::meter_t(m_robotLength), wpi::units::meter_t(m_robotWidth)};
 
       // Other values are set to defaults in the constructor.
     }

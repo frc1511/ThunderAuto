@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <limits>
 
-static const units::meter_t kMinRotationTargetSeparation = 0.1_m;
+static const wpi::units::meter_t kMinRotationTargetSeparation = 0.1_m;
 
 // Colors
 
@@ -71,7 +71,7 @@ Point2d EditorPage::ToFieldCoordinate(const ImVec2& screenCoordinate,
 }
 
 void EditorPage::SetMouseCursorMoveDirection(CanonicalAngle angle) {
-  units::degree_t angleDeg = angle.degrees();
+  wpi::units::degree_t angleDeg = angle.degrees();
 
   if ((angleDeg >= +22.5_deg && angleDeg < +67.5_deg) || (angleDeg < -112.5_deg && angleDeg >= -157.5_deg)) {
     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNESW);
@@ -368,13 +368,13 @@ void EditorPage::presentTrajectoryRobotPreview(ImRect bb) {
 
   std::span<const ThunderAutoOutputTrajectoryPoint> points = m_cachedTrajectory->points;
 
-  auto lowerIt = std::lower_bound(
-      points.begin(), points.end(), m_playbackTime,
-      [](const ThunderAutoOutputTrajectoryPoint& point, units::second_t time) { return point.time < time; });
+  auto lowerIt = std::lower_bound(points.begin(), points.end(), m_playbackTime,
+                                  [](const ThunderAutoOutputTrajectoryPoint& point,
+                                     wpi::units::second_t time) { return point.time < time; });
 
   auto upperIt = lowerIt;
 
-  units::second_t playbackTime = m_playbackTime;
+  wpi::units::second_t playbackTime = m_playbackTime;
 
   if (lowerIt == points.end()) {
     upperIt = std::prev(lowerIt);
@@ -398,7 +398,7 @@ void EditorPage::presentTrajectoryRobotPreview(ImRect bb) {
   const ThunderAutoOutputTrajectoryPoint& lowerPoint = *lowerIt;
   const ThunderAutoOutputTrajectoryPoint& upperPoint = *upperIt;
 
-  const units::second_t dt = upperPoint.time - lowerPoint.time;
+  const wpi::units::second_t dt = upperPoint.time - lowerPoint.time;
   const double t = dt > 0.01_s ? (playbackTime - lowerPoint.time).value() / dt.value() : 0.0;
 
   // Interpolate between points.
@@ -631,12 +631,12 @@ void EditorPage::processTrajectoryInput(ThunderAutoProjectState& state, ImRect b
   // Find trajectory position closest to mouse
 
   {
-    units::meter_t closestDistance{std::numeric_limits<double>::max()};
+    wpi::units::meter_t closestDistance{std::numeric_limits<double>::max()};
     size_t closestPointIndex = m_cachedTrajectory->points.size();
 
     size_t i = 0;
     for (const ThunderAutoOutputTrajectoryPoint& point : m_cachedTrajectory->points) {
-      units::meter_t distance = mousePosition.distanceTo(point.position);
+      wpi::units::meter_t distance = mousePosition.distanceTo(point.position);
       if (distance < closestDistance) {
         closestDistance = distance;
         closestPointIndex = i;
@@ -895,7 +895,7 @@ void EditorPage::processTrajectoryInput(ThunderAutoProjectState& state, ImRect b
       ImGui::Text("Linear Velocity: %.2f m/s", point.linearVelocity());
       ImGui::Text("Centripetal Accel: %.2f m/s²", point.centripetalAcceleration());
       ImGui::Text("Rotation: %.2f deg", point.rotation.degrees()());
-      ImGui::Text("Angular Velocity: %.2f deg/s", units::degrees_per_second_t(point.angularVelocity)());
+      ImGui::Text("Angular Velocity: %.2f deg/s", wpi::units::degrees_per_second_t(point.angularVelocity)());
       ImGui::Text("Curvature: %.2f", point.curvature());
       ImGui::Text("Radius of Curvature: %.2f m", gcem::pow(point.curvature(), -1));
     }
@@ -1402,7 +1402,7 @@ void EditorPage::presentAutoModeRobotPreview(ImRect bb) {
 
   ThunderAutoOutputTrajectory* trajectory = nullptr;
   ThunderAutoOutputTrajectory* lastTrajectory = nullptr;
-  units::second_t accumulatedTime = 0.0_s;
+  wpi::units::second_t accumulatedTime = 0.0_s;
   for (const auto& [cachedTrajectory, isActive] : m_cachedAutoModeTrajectories) {
     if (!isActive || !cachedTrajectory) {
       continue;
@@ -1429,13 +1429,13 @@ void EditorPage::presentAutoModeRobotPreview(ImRect bb) {
 
   std::span<const ThunderAutoOutputTrajectoryPoint> points = trajectory->points;
 
-  auto lowerIt = std::lower_bound(
-      points.begin(), points.end(), m_playbackTime - accumulatedTime,
-      [](const ThunderAutoOutputTrajectoryPoint& point, units::second_t time) { return point.time < time; });
+  auto lowerIt = std::lower_bound(points.begin(), points.end(), m_playbackTime - accumulatedTime,
+                                  [](const ThunderAutoOutputTrajectoryPoint& point,
+                                     wpi::units::second_t time) { return point.time < time; });
 
   auto upperIt = lowerIt;
 
-  units::second_t playbackTime = m_playbackTime - accumulatedTime;
+  wpi::units::second_t playbackTime = m_playbackTime - accumulatedTime;
 
   if (lowerIt == points.end()) {
     upperIt = std::prev(lowerIt);
@@ -1459,7 +1459,7 @@ void EditorPage::presentAutoModeRobotPreview(ImRect bb) {
   const ThunderAutoOutputTrajectoryPoint& lowerPoint = *lowerIt;
   const ThunderAutoOutputTrajectoryPoint& upperPoint = *upperIt;
 
-  const units::second_t dt = upperPoint.time - lowerPoint.time;
+  const wpi::units::second_t dt = upperPoint.time - lowerPoint.time;
   const double t = dt > 0.01_s ? (playbackTime - lowerPoint.time).value() / dt.value() : 0.0;
 
   // Interpolate between points.
@@ -1473,7 +1473,7 @@ void EditorPage::presentAutoModeRobotPreview(ImRect bb) {
 }
 
 void EditorPage::presentPlaybackSlider(const ThunderAutoProjectState& state) {
-  units::second_t totalTime = 0.0_s;
+  wpi::units::second_t totalTime = 0.0_s;
 
   const ThunderAutoEditorState& editorState = state.editorState;
   switch (editorState.view) {
@@ -1519,8 +1519,8 @@ void EditorPage::presentPlaybackSlider(const ThunderAutoProjectState& state) {
 
   if (m_isPlaying) {
     if (totalTime > 0.0_s) {
-      m_playbackTime += units::second_t(ImGui::GetIO().DeltaTime);
-      m_playbackTime = units::second_t(std::fmod(m_playbackTime.value(), totalTime.value()));
+      m_playbackTime += wpi::units::second_t(ImGui::GetIO().DeltaTime);
+      m_playbackTime = wpi::units::second_t(std::fmod(m_playbackTime.value(), totalTime.value()));
     } else {
       m_playbackTime = 0.0_s;
     }
@@ -1536,7 +1536,7 @@ void EditorPage::presentPlaybackSlider(const ThunderAutoProjectState& state) {
 
     ImGui::SliderFloat("##Playback", &playbackTime, 0.0f, static_cast<float>(totalTime.value()), buffer);
 
-    m_playbackTime = units::second_t(playbackTime);
+    m_playbackTime = wpi::units::second_t(playbackTime);
   }
 }
 
@@ -1598,7 +1598,7 @@ void EditorPage::drawRobot(const Point2d& position,
                         ImDrawFlags_Closed, GET_UISIZE(LINE_THICKNESS));
 }
 
-void EditorPage::drawRobot(const frc::Pose2d& pose,
+void EditorPage::drawRobot(const wpi::math::Pose2d& pose,
                            float positionPointRadius,
                            float rotationPointRadius,
                            ImU32 color,

@@ -8,8 +8,8 @@
 #include <ThunderLibCore/Auto/ThunderAutoProject.hpp>
 #include <ThunderLibCore/Auto/ThunderAutoOutputTrajectory.hpp>
 #include <ThunderLibCore/Types.hpp>
-#include <units/length.h>
-#include <units/time.h>
+#include <wpi/units/length.hpp>
+#include <wpi/units/time.hpp>
 #include <imgui_internal.h>
 #include <string_view>
 #include <string>
@@ -87,7 +87,7 @@ class EditorPage : public Page {
   ImVec2 m_fieldOffset;
   float m_fieldScale = 1.f;
 
-  units::second_t m_playbackTime = 0.0_s;
+  wpi::units::second_t m_playbackTime = 0.0_s;
   double m_isPlaying = false;
   double m_wasPlaying = false;
 
@@ -95,7 +95,7 @@ class EditorPage : public Page {
 
   TPolyline m_baseRobotRectangle;
   Measurement2d m_robotRectangleSize;
-  units::meter_t m_robotRectangleCornerRadius;
+  wpi::units::meter_t m_robotRectangleCornerRadius;
 
  public:
   explicit EditorPage(DocumentEditManager& history) noexcept
@@ -230,7 +230,7 @@ class EditorPage : public Page {
                  float rotationPointRadius,
                  ImU32 color,
                  ImRect bb);
-  void drawRobot(const frc::Pose2d& pose,
+  void drawRobot(const wpi::math::Pose2d& pose,
                  float positionPointRadius,
                  float rotationPointRadius,
                  ImU32 color,

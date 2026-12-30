@@ -10,7 +10,7 @@
 
 RemoteUpdatePage::RemoteUpdatePage(const DocumentManager& documentManager, const DocumentEditManager& history)
     : m_documentManager(documentManager), m_history(history) {
-  m_networkTableInstance = nt::NetworkTableInstance::GetDefault();
+  m_networkTableInstance = wpi::nt::NetworkTableInstance::GetDefault();
   m_thunderAutoNetworkTable = m_networkTableInstance.GetTable("ThunderAuto");
 }
 
@@ -74,13 +74,13 @@ void RemoteUpdatePage::presentUpdateTab() {
 
     if (!m_startedClient) {
       m_startedClient = true;
-      m_networkTableInstance.StartClient4("ThunderAuto");
+      m_networkTableInstance.StartClient("ThunderAuto");
     }
 
     if (m_useCustomServerIP) {
       m_networkTableInstance.SetServer(m_customServerIP);
     } else {
-      m_networkTableInstance.SetServerTeam(m_teamNumber);
+      m_networkTableInstance.SetServerTeam(std::to_string(m_teamNumber));
       if (m_driverStationRunning) {
         m_networkTableInstance.StartDSClient();
       }

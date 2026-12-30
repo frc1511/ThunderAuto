@@ -9,7 +9,7 @@
 #include <IconsLucide.h>
 #include <imgui_raii.h>
 #include <imgui_internal.h>
-#include <fmt/format.h>
+#include <spdlog/fmt/fmt.h>
 #include <limits>
 
 static const ImU32 kWarningTextColor = IM_COL32(255, 242, 0, 255);
@@ -488,7 +488,7 @@ bool PropertiesPage::presentPointPositionProperties(ThunderAutoTrajectorySkeleto
     changed |= presentSlider("##Y Position", y, kFieldPositionSliderSpeed, "%.2f m");
   }
 
-  position = Point2d(units::meter_t{x}, units::meter_t{y});
+  position = Point2d(wpi::units::meter_t{x}, wpi::units::meter_t{y});
   point.setPosition(position);
 
   return changed;
@@ -536,11 +536,11 @@ bool PropertiesPage::presentPointHeadingProperties(ThunderAutoTrajectorySkeleton
     changed |= presentSlider("##Outgoing Heading", outgoingHeading, kAngleSliderSpeed, "%.2f°");
 
     if (incomingHeading != lastIncomingHeading) {
-      CanonicalAngle angle = CanonicalAngle(units::degree_t(incomingHeading)).supplementary();
+      CanonicalAngle angle = CanonicalAngle(wpi::units::degree_t(incomingHeading)).supplementary();
       headings.setIncomingAngle(angle, false);
     }
     if (outgoingHeading != lastOutgoingHeading) {
-      CanonicalAngle angle{units::degree_t(outgoingHeading)};
+      CanonicalAngle angle{wpi::units::degree_t(outgoingHeading)};
       headings.setOutgoingAngle(angle, false);
     }
   } else {
@@ -549,7 +549,7 @@ bool PropertiesPage::presentPointHeadingProperties(ThunderAutoTrajectorySkeleton
     double heading = headings.outgoingAngle().degrees().value();
     changed |= presentSlider("##Heading", heading, kAngleSliderSpeed, "%.2f°");
 
-    headings.setOutgoingAngle(CanonicalAngle(units::degree_t(heading)), true);
+    headings.setOutgoingAngle(CanonicalAngle(wpi::units::degree_t(heading)), true);
   }
 
   point.setHeadings(headings);
@@ -627,7 +627,7 @@ bool PropertiesPage::presentPointVelocityOverrideProperty(
     ThunderAutoTrajectorySkeletonWaypoint& point,
     bool isFirstPoint,
     bool isLastPoint,
-    units::meters_per_second_t maxLinearVelocitySetting) {
+    wpi::units::meters_per_second_t maxLinearVelocitySetting) {
   bool changed = false;
 
   auto scopedField =
@@ -662,7 +662,7 @@ bool PropertiesPage::presentPointVelocityOverrideProperty(
     velocity = std::min(velocity, maxLinearVelocitySetting.value());
 
     if (doOverrideVelocity) {
-      point.setMaxVelocityOverride(units::meters_per_second_t(velocity));
+      point.setMaxVelocityOverride(wpi::units::meters_per_second_t(velocity));
 
       if (point.maxVelocityOverride().value() > 0_mps && (isFirstPoint || isLastPoint)) {
         auto scopedYellowText = ImGui::Scoped::StyleColor(ImGuiCol_Text, kWarningTextColor);
@@ -701,7 +701,7 @@ bool PropertiesPage::presentRotationProperty(const char* name,
   changed |= presentSlider(sliderName.c_str(), angle, kAngleSliderSpeed, "%.2f°");
 
   if (angle != lastAngle) {
-    setRotation(CanonicalAngle(units::degree_t(angle)));
+    setRotation(CanonicalAngle(wpi::units::degree_t(angle)));
   }
 
   return changed;
@@ -812,7 +812,7 @@ void PropertiesPage::presentTrajectorySelectedRotationProperties(ThunderAutoProj
     changed |= presentSlider("##Rotation", angle, kAngleSliderSpeed, "%.2f°");
 
     if (angle != lastAngle) {
-      it->second.angle = CanonicalAngle(units::degree_t(angle));
+      it->second.angle = CanonicalAngle(wpi::units::degree_t(angle));
     }
   }
 
@@ -952,7 +952,7 @@ void PropertiesPage::presentTrajectorySpeedConstraintProperties(ThunderAutoProje
         presentSlider("##Linear Acceleration", maxLinearAcceleration, kVelocitySliderSpeed, "%.2f m/s²");
 
     maxLinearAcceleration = std::clamp(maxLinearAcceleration, 0.1, 25.0);
-    settings.maxLinearAcceleration = units::meters_per_second_squared_t{maxLinearAcceleration};
+    settings.maxLinearAcceleration = wpi::units::meters_per_second_squared_t{maxLinearAcceleration};
   }
 
   // Linear Velocity.
@@ -964,7 +964,7 @@ void PropertiesPage::presentTrajectorySpeedConstraintProperties(ThunderAutoProje
     changed |= presentSlider("##Linear Velocity", maxLinearVelocity, kVelocitySliderSpeed, "%.2f m/s");
 
     maxLinearVelocity = std::clamp(maxLinearVelocity, 0.1, 25.0);
-    settings.maxLinearVelocity = units::meters_per_second_t{maxLinearVelocity};
+    settings.maxLinearVelocity = wpi::units::meters_per_second_t{maxLinearVelocity};
   }
 
   // Centripetal Acceleration.
@@ -977,19 +977,19 @@ void PropertiesPage::presentTrajectorySpeedConstraintProperties(ThunderAutoProje
 
     maxCentripetalAcceleration =
         std::clamp(maxCentripetalAcceleration, 0.1, std::numeric_limits<double>::infinity());
-    settings.maxCentripetalAcceleration = units::meters_per_second_squared_t{maxCentripetalAcceleration};
+    settings.maxCentripetalAcceleration = wpi::units::meters_per_second_squared_t{maxCentripetalAcceleration};
   }
 
   // Angular Velocity.
   {
     auto scopedField = ImGui::ScopedField::Builder("Angular Velocity").build();
 
-    double maxAngularVelocity = units::degrees_per_second_t{settings.maxAngularVelocity}.value();
+    double maxAngularVelocity = wpi::units::degrees_per_second_t{settings.maxAngularVelocity}.value();
 
     changed |= presentSlider("##Angular Velocity", maxAngularVelocity, kAngleSliderSpeed, "%.2f °/s");
 
     maxAngularVelocity = std::clamp(maxAngularVelocity, 1.0, 720.0);
-    settings.maxAngularVelocity = units::degrees_per_second_t{maxAngularVelocity};
+    settings.maxAngularVelocity = wpi::units::degrees_per_second_t{maxAngularVelocity};
   }
 
   // Angular Acceleration.
@@ -998,13 +998,13 @@ void PropertiesPage::presentTrajectorySpeedConstraintProperties(ThunderAutoProje
     auto scopedField2 = ImGui::ScopedField::Builder("Angular Accel").build();
 
     double maxAngularAcceleration =
-        units::degrees_per_second_squared_t{settings.maxAngularAcceleration}.value();
+        wpi::units::degrees_per_second_squared_t{settings.maxAngularAcceleration}.value();
 
     changed |=
         presentSlider("##Angular Acceleration", maxAngularAcceleration, kAngleSliderSpeed, "%.2f °/s²");
 
     maxAngularAcceleration = std::clamp(maxAngularAcceleration, 1.0, 1440.0);
-    settings.maxAngularAcceleration = units::degrees_per_second_squared_t{maxAngularAcceleration};
+    settings.maxAngularAcceleration = wpi::units::degrees_per_second_squared_t{maxAngularAcceleration};
   }
 
   if (changed) {
@@ -1057,7 +1057,7 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
     const ThunderAutoModeStepPath& stepPath,
     std::unique_ptr<ThunderAutoModeStep>& step,
     const ThunderAutoModeStepTrajectoryBehaviorTreeNode& stepBehaviorTree,
-    std::optional<frc::Pose2d> previousStepEndPose,
+    std::optional<wpi::math::Pose2d> previousStepEndPose,
     bool isFirstTrajectoryStep,
     bool isLastTrajectoryStep,
     ThunderAutoProjectState& state) {
@@ -1405,7 +1405,7 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
 bool PropertiesPage::drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPath& parentPath,
                                            std::list<std::unique_ptr<ThunderAutoModeStep>>& steps,
                                            const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
-                                           std::optional<frc::Pose2d> originalPreviousStepEndPose,
+                                           std::optional<wpi::math::Pose2d> originalPreviousStepEndPose,
                                            bool isFirstTrajectoryStep,
                                            bool isLastTrajectoryStep,
                                            ThunderAutoProjectState& state) {
@@ -1413,7 +1413,7 @@ bool PropertiesPage::drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPat
 
   const ThunderAutoModeStepTrajectoryBehavior& behavior = behaviorTree.behavior;
 
-  std::optional<frc::Pose2d> previousStepEndPose = originalPreviousStepEndPose;
+  std::optional<wpi::math::Pose2d> previousStepEndPose = originalPreviousStepEndPose;
   ThunderAutoModeStepPath stepPath(parentPath, 0);
   size_t stepIndex = 0;
   for (auto& step : steps) {

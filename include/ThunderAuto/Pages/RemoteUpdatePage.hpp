@@ -3,15 +3,15 @@
 #include <ThunderAuto/DocumentManager.hpp>
 #include <ThunderAuto/DocumentEditManager.hpp>
 #include <ThunderAuto/Pages/Page.hpp>
-#include <networktables/NetworkTable.h>
-#include <networktables/NetworkTableInstance.h>
+#include <wpi/nt/NetworkTable.hpp>
+#include <wpi/nt/NetworkTableInstance.hpp>
 
 class RemoteUpdatePage : public Page {
   const DocumentManager& m_documentManager;
   const DocumentEditManager& m_history;
 
-  nt::NetworkTableInstance m_networkTableInstance;
-  std::shared_ptr<nt::NetworkTable> m_thunderAutoNetworkTable;
+  wpi::nt::NetworkTableInstance m_networkTableInstance;
+  std::shared_ptr<wpi::nt::NetworkTable> m_thunderAutoNetworkTable;
 
   bool m_wasOnConnectionTab = true;
 

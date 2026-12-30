@@ -61,7 +61,7 @@ void WelcomePopup::present(bool* running) {
              ++projectIt, ++i) {
           const std::filesystem::path& project = *projectIt;
 
-          auto scopedIndexID = ImGui::Scoped::ID(i);
+          auto scopedIndexID = ImGui::Scoped::ID(static_cast<int>(i));
 
           ImGui::SetNextItemAllowOverlap();
           if (ImGui::Selectable(project.filename().string().c_str())) {

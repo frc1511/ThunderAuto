@@ -2,7 +2,7 @@
 #include <ThunderAuto/FontLibrary.hpp>
 #include <imgui.h>
 #include <imgui_raii.h>
-#include <fmt/ranges.h>
+#include <spdlog/fmt/ranges.h>
 #include <IconsLucide.h>
 
 void RecursiveActionErrorPopup::present(bool* running) {

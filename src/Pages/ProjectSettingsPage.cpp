@@ -82,7 +82,7 @@ void ProjectSettingsPage::presentRobotSettings() {
     bool active = ImGui::DragFloat("##Robot Length", &robotLength, 0.1f, 0.0f, 5.0f, "%.2f m",
                                    ImGuiSliderFlags_AlwaysClamp);
     if (active && robotLength != lastRobotLength) {
-      settings.robotSize.length = units::meter_t(static_cast<double>(robotLength));
+      settings.robotSize.length = wpi::units::meter_t(static_cast<double>(robotLength));
       m_documentManager.history().markUnsaved();
     }
   }
@@ -94,7 +94,7 @@ void ProjectSettingsPage::presentRobotSettings() {
     bool active = ImGui::DragFloat("##Robot Width", &robotWidth, 0.1f, 0.0f, 5.0f, "%.2f m",
                                    ImGuiSliderFlags_AlwaysClamp);
     if (active && robotWidth != lastRobotWidth) {
-      settings.robotSize.width = units::meter_t(static_cast<double>(robotWidth));
+      settings.robotSize.width = wpi::units::meter_t(static_cast<double>(robotWidth));
       m_documentManager.history().markUnsaved();
     }
   }
