@@ -102,11 +102,12 @@ void NewFieldPopup::present(bool* running) {
 
     bool isContinueDisabled = false;
     std::string disabledTooltipText;
+    std::error_code fileError;
 
     if (imagePath.empty()) {
       isContinueDisabled = true;
       disabledTooltipText = "Image path not set";
-    } else if (!std::filesystem::exists(imagePath) && std::filesystem::is_regular_file(imagePath)) {
+    } else if (!std::filesystem::is_regular_file(imagePath, fileError)) {
       isContinueDisabled = true;
       disabledTooltipText = fmt::format("Image '{}' does not exist", imagePath.string());
     } else if (m_fieldWidth < 1e-9) {
@@ -122,7 +123,14 @@ void NewFieldPopup::present(bool* running) {
       auto scopedDisabled = ImGui::Scoped::Disabled(isContinueDisabled);
 
       if (ImGui::Button("Continue")) {
-        m_fieldTexture = PlatformTexture::make(imagePath);
+        try {
+          m_fieldTexture = PlatformTexture::make(imagePath);
+        } catch (const ThunderError& e) {
+          ThunderAutoLogger::Error("NewFieldPopup: {}", e.message());
+          m_fieldTexture = nullptr;
+        }
+
+        m_imageLoadFailed = false;
         if (m_fieldTexture) {
           m_isImageSelected = true;
 

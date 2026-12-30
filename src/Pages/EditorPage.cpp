@@ -112,7 +112,15 @@ void EditorPage::setupField(const ThunderAutoProjectSettings& settings) {
 
   if (imageType == ThunderAutoFieldImageType::CUSTOM) {
     std::filesystem::path imagePath = fieldImage.customImagePath();
-    m_fieldTexture = PlatformTexture::make(imagePath);  // will throw if error loading
+
+    // The project can still be edited without the image, so don't prevent it from being opened.
+    try {
+      m_fieldTexture = PlatformTexture::make(imagePath);
+    } catch (const ThunderError& e) {
+      ThunderAutoLogger::Error("Failed to load custom field image: {}", e.message());
+      m_fieldTexture = nullptr;
+      m_fieldTextureError = fmt::format("Could not load field image: {}", imagePath.string());
+    }
   } else {
     unsigned char* imageDataBuf = nullptr;
     size_t imageDataSize = 0;
@@ -145,8 +153,19 @@ void EditorPage::setupField(const ThunderAutoProjectSettings& settings) {
     m_fieldTexture = PlatformTexture::make(imageDataBuf, imageDataSize);  // will throw if error loading
   }
 
-  m_fieldAspectRatio =
-      static_cast<float>(m_fieldTexture->width()) / static_cast<float>(m_fieldTexture->height());
+  if (m_fieldTexture) {
+    m_fieldAspectRatio =
+        static_cast<float>(m_fieldTexture->width()) / static_cast<float>(m_fieldTexture->height());
+  } else {
+    // Get the original aspect ratio of the image from the area that the field takes up in it.
+    const Rect& bounds = fieldImage.imageFieldBounds();
+    const Measurement2d& size = fieldImage.fieldSize();
+    m_fieldAspectRatio = std::abs((size.x.value() / (bounds.max.x - bounds.min.x)) /
+                                  (size.y.value() / (bounds.max.y - bounds.min.y)));
+    if (!std::isnormal(m_fieldAspectRatio)) {
+      m_fieldAspectRatio = 2.0;
+    }
+  }
 
   m_fieldOffset = ImVec2(0.f, 0.f);
   m_fieldScale = 1.0f;
@@ -298,8 +317,25 @@ void EditorPage::processFieldInput() {
 void EditorPage::presentField(ImRect bb) {
   ImDrawList* drawList = ImGui::GetWindowDrawList();
 
-  // Background image.
-  drawList->AddImage(m_fieldTexture->id(), bb.Min, bb.Max);
+  if (m_fieldTexture) {
+    // Background image.
+    drawList->AddImage(m_fieldTexture->id(), bb.Min, bb.Max);
+    return;
+  }
+
+  // The custom field image couldn't be loaded, so only show where the field is.
+
+  const ThunderAutoFieldImage& fieldImage = m_settings->fieldImage;
+  const ImU32 color = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+
+  const ImVec2 corner1 = ToScreenCoordinate(Point2d(0_m, 0_m), fieldImage, bb);
+  const Measurement2d& fieldSize = fieldImage.fieldSize();
+  const ImVec2 corner2 = ToScreenCoordinate(Point2d(fieldSize.x, fieldSize.y), fieldImage, bb);
+  drawList->AddRect(ImMin(corner1, corner2), ImMax(corner1, corner2), color, 0.f, 0,
+                    GET_UISIZE(LINE_THICKNESS));
+
+  const ImVec2 messageSize = ImGui::CalcTextSize(m_fieldTextureError.c_str());
+  ImGui::RenderText(bb.GetCenter() - messageSize / 2.f, m_fieldTextureError.c_str());
 }
 
 void EditorPage::processTrajectoryEditorInput(ThunderAutoProjectState& state, ImRect bb) {
@@ -941,27 +977,33 @@ void EditorPage::processTrajectoryInput(ThunderAutoProjectState& state, ImRect b
     }
   }
 
+  auto endDrag = [&]() {
+    if (m_dragPoint == PointType::ROTATION_POSITION || m_dragPoint == PointType::WAYPOINT_POSITION ||
+        m_dragPoint == PointType::WAYPOINT_HEADING_IN || m_dragPoint == PointType::WAYPOINT_HEADING_OUT) {
+      std::unique_ptr<ThunderAutoPartialOutputTrajectory> trajectoryPositionData =
+          BuildThunderAutoPartialOutputTrajectory(skeleton, kPreviewOutputTrajectorySettings);
+
+      skeleton.separateRotations(kMinRotationTargetSeparation, trajectoryPositionData.get());
+    }
+
+    if (m_dragPoint == PointType::WAYPOINT_POSITION) {
+      state.trajectoryUpdateAllLinkedWaypointPositionsFromSelectedWaypoint();
+    } else if (m_dragPoint == PointType::WAYPOINT_ANGLE) {
+      state.trajectoryUpdateAllLinkedTrajectoryEndBehaviorsFromCurrentTrajectoryEndBehavior(
+          editorState.selectionIndex == 0, editorState.selectionIndex == skeleton.numPoints() - 1);
+    }
+
+    m_history.addState(state);
+    m_history.finishLongEdit();
+
+    m_isPlaying = m_wasPlaying;
+  };
+
   // Handle clicking
 
   if (!ImGui::IsWindowHovered()) {
     if (m_dragPoint != PointType::NONE) {
-      // End drag.
-
-      if (m_dragPoint == PointType::ROTATION_POSITION || m_dragPoint == PointType::WAYPOINT_POSITION ||
-          m_dragPoint == PointType::WAYPOINT_HEADING_IN || m_dragPoint == PointType::WAYPOINT_HEADING_OUT) {
-        std::unique_ptr<ThunderAutoPartialOutputTrajectory> trajectoryPositionData =
-            BuildThunderAutoPartialOutputTrajectory(skeleton, kPreviewOutputTrajectorySettings);
-
-        skeleton.separateRotations(kMinRotationTargetSeparation, trajectoryPositionData.get());
-      }
-
-      if (m_dragPoint == PointType::WAYPOINT_POSITION) {
-        state.trajectoryUpdateAllLinkedWaypointPositionsFromSelectedWaypoint();
-      }
-      m_history.addState(state);
-      m_history.finishLongEdit();
-
-      m_isPlaying = m_wasPlaying;
+      endDrag();
     }
 
     m_dragPoint = PointType::NONE;
@@ -1124,27 +1166,7 @@ void EditorPage::processTrajectoryInput(ThunderAutoProjectState& state, ImRect b
     // Release.
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
       if (m_dragPoint != PointType::NONE) {
-        // End drag.
-
-        if (m_dragPoint == PointType::ROTATION_POSITION || m_dragPoint == PointType::WAYPOINT_POSITION ||
-            m_dragPoint == PointType::WAYPOINT_HEADING_IN || m_dragPoint == PointType::WAYPOINT_HEADING_OUT) {
-          std::unique_ptr<ThunderAutoPartialOutputTrajectory> trajectoryPositionData =
-              BuildThunderAutoPartialOutputTrajectory(skeleton, kPreviewOutputTrajectorySettings);
-
-          skeleton.separateRotations(kMinRotationTargetSeparation, trajectoryPositionData.get());
-        }
-
-        if (m_dragPoint == PointType::WAYPOINT_POSITION) {
-          state.trajectoryUpdateAllLinkedWaypointPositionsFromSelectedWaypoint();
-        } else if (m_dragPoint == PointType::WAYPOINT_ANGLE) {
-          state.trajectoryUpdateAllLinkedTrajectoryEndBehaviorsFromCurrentTrajectoryEndBehavior(
-              editorState.selectionIndex == 0, editorState.selectionIndex == skeleton.numPoints() - 1);
-        }
-
-        m_history.addState(state);
-        m_history.finishLongEdit();
-
-        m_isPlaying = m_wasPlaying;
+        endDrag();
       }
 
       m_dragPoint = PointType::NONE;

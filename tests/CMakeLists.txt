@@ -8,6 +8,7 @@ add_executable(ThunderAutoTests
   "AppTests.cpp"
   "FakePlatform.cpp"
   "ImGuiTestFixture.cpp"
+  "PageTests.cpp"
   "PopupTests.cpp"
 )
 

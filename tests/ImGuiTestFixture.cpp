@@ -81,8 +81,32 @@ bool ImGuiTestFixture::isWindowOpen(const std::string& windowName) {
   return FindOpenWindow(windowName) != nullptr;
 }
 
-void ImGuiTestFixture::click(const ItemPath& path) {
-  INFO("Window: " << path.window << ", item: " << path.ids.back());
+bool ImGuiTestFixture::moveMouseOverWindowUntil(const std::string& windowName,
+                                                const std::function<bool()>& condition) {
+  runFrames(kFramesUntilVisible);
+
+  const ImGuiWindow* window = FindOpenWindow(windowName);
+  REQUIRE(window != nullptr);
+
+  const ImRect rect = window->Rect();
+  for (float y = rect.Min.y + 4.f; y < rect.Max.y; y += 8.f) {
+    for (float x = rect.Min.x + 6.f; x < rect.Max.x; x += 12.f) {
+      ImGui::GetIO().AddMousePosEvent(x, y);
+      runFrames();
+      if (condition())
+        return true;
+    }
+  }
+  return false;
+}
+
+void ImGuiTestFixture::click(const ItemPath& path, ImGuiMouseButton button) {
+  std::string pathDescription = path.window;
+  for (const auto& pathID : path.ids) {
+    const std::string* str = std::get_if<std::string>(&pathID);
+    pathDescription += " > " + (str ? *str : std::to_string(std::get<int>(pathID)));
+  }
+  INFO("Item: " << pathDescription);
 
   runFrames(kFramesUntilVisible);
 
@@ -90,30 +114,24 @@ void ImGuiTestFixture::click(const ItemPath& path) {
   REQUIRE(window != nullptr);
 
   ImGuiID id = window->ID;
-  for (const std::string& pathID : path.ids) {
-    id = ImHashStr(pathID.c_str(), 0, id);
+  for (const auto& pathID : path.ids) {
+    if (const std::string* str = std::get_if<std::string>(&pathID)) {
+      id = ImHashStr(str->c_str(), 0, id);
+    } else {
+      id = ImHashData(&std::get<int>(pathID), sizeof(int), id);
+    }
   }
 
   // ImGui doesn't keep track of where items are, so move the mouse over the window until it hovers the item.
   // This also works for disabled items, which won't react to the click just like in the real app.
+  REQUIRE(
+      moveMouseOverWindowUntil(path.window, [&]() { return ImGui::GetCurrentContext()->HoveredId == id; }));
+
   ImGuiIO& io = ImGui::GetIO();
-  const ImRect rect = window->Rect();
-  for (float y = rect.Min.y + 4.f; y < rect.Max.y; y += 8.f) {
-    for (float x = rect.Min.x + 6.f; x < rect.Max.x; x += 12.f) {
-      io.AddMousePosEvent(x, y);
-      runFrames();
-
-      if (ImGui::GetCurrentContext()->HoveredId == id) {
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
-        runFrames();
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-        runFrames(2);
-        return;
-      }
-    }
-  }
-
-  FAIL("Could not find item");
+  io.AddMouseButtonEvent(button, true);
+  runFrames();
+  io.AddMouseButtonEvent(button, false);
+  runFrames(2);
 }
 
 void ImGuiTestFixture::type(const ItemPath& path, const std::string& text) {

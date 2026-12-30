@@ -1762,7 +1762,7 @@ PropertiesPage::GetAllRotationSelections(const ThunderAutoTrajectorySkeleton& sk
   }
 
   PropertiesPage::TrajectoryItemSelection<CanonicalAngle> endRotationSelection{
-      .item = skeleton.startRotation(),
+      .item = skeleton.endRotation(),
       .editorLocked = skeleton.back().isEditorLocked(),
       .trajectorySelection = ThunderAutoTrajectoryEditorState::TrajectorySelection::WAYPOINT,
       .selectionIndex = skeleton.numPoints() - 1,

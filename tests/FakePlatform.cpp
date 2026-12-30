@@ -1,8 +1,10 @@
 #include "FakePlatform.hpp"
 
+#include <ThunderAuto/Error.hpp>
 #include <ThunderAuto/Graphics/Graphics.hpp>
 #include <ThunderAuto/Graphics/Texture.hpp>
 #include <ThunderAuto/Platform/Platform.hpp>
+#include <stb_image.h>
 #include <chrono>
 
 const std::filesystem::path& GetTestOutputPath() {
@@ -82,6 +84,11 @@ std::unique_ptr<Texture> PlatformTexture::make(unsigned char*, size_t) {
   return make();
 }
 
-std::unique_ptr<Texture> PlatformTexture::make(const std::filesystem::path&) {
+std::unique_ptr<Texture> PlatformTexture::make(const std::filesystem::path& path) {
+  // Fails for the same files as the real one.
+  int width, height, numChannels;
+  if (!stbi_info(path.string().c_str(), &width, &height, &numChannels)) {
+    throw RuntimeError::Construct("Failed to load image from file '{}'", path.string());
+  }
   return make();
 }

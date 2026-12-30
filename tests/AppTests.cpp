@@ -3,6 +3,7 @@
 
 #include <ThunderAuto/App.hpp>
 #include <ThunderAuto/TrajectoryHelper.hpp>
+#include <IconsLucide.h>
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
 
@@ -33,10 +34,12 @@ class AppTestFixture : public ImGuiTestFixture {
     });
   }
 
-  void openProject(bool autoSave = false) {
+  void openProject(bool autoSave = false,
+                   const ThunderAutoFieldImage& fieldImage =
+                       ThunderAutoFieldImage(ThunderAutoBuiltinFieldImage::FIELD_2026)) {
     ThunderAutoProjectSettings settings;
     settings.setProjectPath(projectPath);
-    settings.fieldImage = ThunderAutoFieldImage(ThunderAutoBuiltinFieldImage::FIELD_2026);
+    settings.fieldImage = fieldImage;
     settings.autoSave = autoSave;
 
     ThunderAutoProjectState state;
@@ -51,6 +54,11 @@ class AppTestFixture : public ImGuiTestFixture {
 
     app.openFromPath(projectPath);
     runFrames(3);
+  }
+
+  void clickFileMenuItem(const std::string& label) {
+    click({"##MainMenuBar", {"##MenuBar", "File"}});
+    click({"##Menu_00", {label}});
   }
 
   void createAction(const std::string& name) {
@@ -168,4 +176,48 @@ TEST_CASE_METHOD(AppTestFixture, "App.AddsNewActionToGroup", "[App]") {
     runFrames(2);
     CHECK_FALSE(app.isRunning());
   }
+}
+
+TEST_CASE_METHOD(AppTestFixture, "App.OpensProjectWithoutFieldImage", "[App]") {
+  const std::filesystem::path imagePath = projectPath.parent_path() / "field.png";
+  const ThunderAutoFieldImage fieldImage(imagePath, Vec2(0.1, 0.1), Vec2(0.9, 0.9), Measurement2d(16_m, 8_m));
+
+  SECTION("Missing") {}
+  SECTION("Damaged") {
+    std::filesystem::create_directories(imagePath.parent_path());
+    std::ofstream(imagePath) << "This is not an image";
+  }
+
+  REQUIRE_NOTHROW(openProject(false, fieldImage));
+  CHECK_FALSE(isWindowOpen("Project Open Error"));
+  REQUIRE(isWindowOpen("Editor"));
+
+  // Editing and saving still works, and doesn't forget about the image.
+  createAction("B");
+  app.close();
+  click({"Save Changes?", {"Yes"}});
+  CHECK_FALSE(app.isRunning());
+
+  const auto project = LoadThunderAutoProject(projectPath);
+  CHECK(project->state().actions.contains("B"));
+  CHECK(project->settings().fieldImage == fieldImage);
+}
+
+TEST_CASE_METHOD(AppTestFixture, "App.RemembersAutoCSVExport", "[App]") {
+  const std::string menuItem = ICON_LC_FILE_SPREADSHEET "  Auto CSV Export";
+  auto isEnabled = [this]() { return LoadThunderAutoProject(projectPath)->settings().autoCSVExport; };
+
+  openProject();
+  clickFileMenuItem(menuItem);
+  click({"CSV Export", {"Ok"}});
+  clickFileMenuItem(ICON_LC_SAVE "  Save");
+  REQUIRE(isEnabled());
+
+  app.openFromPath(projectPath);
+  runFrames(3);
+  clickFileMenuItem(menuItem);
+
+  app.close();
+  click({"Save Changes?", {"Yes"}});
+  CHECK_FALSE(isEnabled());
 }

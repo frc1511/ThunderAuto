@@ -18,6 +18,9 @@ void ActionsPage::present(bool* running) {
 
   ThunderAutoProjectState state = m_history.currentState();
 
+  // Actions are deleted after presenting all of them, because actionInfo is still used after the menu.
+  std::string actionToDelete;
+
   std::vector<std::string> actionsOrder = state.actionsOrder;
   for (size_t actionIndex = 0; actionIndex < actionsOrder.size(); actionIndex++) {
     const std::string& actionName = actionsOrder[actionIndex];
@@ -56,8 +59,7 @@ void ActionsPage::present(bool* running) {
           m_eventActionName = actionName;
         }
         if (ImGui::MenuItem(ICON_LC_TRASH "  Delete")) {
-          state.removeAction(actionName);
-          m_history.addState(state);
+          actionToDelete = actionName;
         }
       }
 
@@ -223,6 +225,11 @@ void ActionsPage::present(bool* running) {
         }
       }
     }
+  }
+
+  if (!actionToDelete.empty()) {
+    state.removeAction(actionToDelete);
+    m_history.addState(state);
   }
 
   ImGui::Separator();

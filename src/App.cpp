@@ -549,6 +549,8 @@ void App::presentFileMenu() {
       ImGui::Separator();
 
       if (ImGui::MenuItem(ICON_LC_SAVE "  Auto Save", nullptr, &settings.autoSave)) {
+        // Settings are only saved with the rest of the project, even when auto save is turned off.
+        m_documentManager.history().markUnsaved();
         if (settings.autoSave) {
           save();
         }
@@ -558,8 +560,8 @@ void App::presentFileMenu() {
       }
 
       if (ImGui::MenuItem(ICON_LC_FILE_SPREADSHEET "  Auto CSV Export", nullptr, &settings.autoCSVExport)) {
+        m_documentManager.history().markUnsaved();
         if (settings.autoCSVExport) {
-          m_documentManager.history().markUnsaved();
           csvExportAllTrajectories();
         }
       }

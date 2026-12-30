@@ -82,7 +82,8 @@ class EditorPage : public Page {
   std::vector<std::pair<std::unique_ptr<ThunderAutoOutputTrajectory>, bool>> m_cachedAutoModeTrajectories;
 
   double m_fieldAspectRatio = 1.0;
-  std::unique_ptr<Texture> m_fieldTexture;
+  std::unique_ptr<Texture> m_fieldTexture;  // null if the image couldn't be loaded
+  std::string m_fieldTextureError;
 
   ImVec2 m_fieldOffset;
   float m_fieldScale = 1.f;

@@ -4,18 +4,21 @@
 #include <functional>
 #include <initializer_list>
 #include <string>
+#include <variant>
+#include <vector>
 
 /**
  * Runs ImGui without a window, and interacts with it using a simulated mouse and keyboard.
  *
  * Items are found the same way that ImGui identifies them: by the name of their window, followed by
- * everything on the ID stack (Scoped::ID, ScopedField names, tree nodes, etc.) and then their label.
+ * everything on the ID stack (Scoped::ID, ScopedField names, tree nodes, etc.) and then their label. IDs are
+ * either strings or indices.
  */
 class ImGuiTestFixture {
  public:
   struct ItemPath {
     std::string window;  // Only has to be part of the window's name
-    std::vector<std::string> ids;
+    std::vector<std::variant<std::string, int>> ids;
   };
 
  private:
@@ -37,7 +40,15 @@ class ImGuiTestFixture {
   /**
    * Click on an item with the mouse. The test fails if there is no such item.
    */
-  void click(const ItemPath& path);
+  void click(const ItemPath& path, ImGuiMouseButton button = ImGuiMouseButton_Left);
+
+  /**
+   * Move the mouse over a window from the top to the bottom, until a condition is met after presenting a
+   * frame.
+   *
+   * @return whether the condition was met.
+   */
+  bool moveMouseOverWindowUntil(const std::string& windowName, const std::function<bool()>& condition);
 
   /**
    * Click on a text input and type into it.

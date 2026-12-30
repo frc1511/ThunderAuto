@@ -1,9 +1,12 @@
+#include "FakePlatform.hpp"
 #include "ImGuiTestFixture.hpp"
 
 #include <ThunderAuto/DocumentEditManager.hpp>
 #include <ThunderAuto/Popups/LinkTrajectoryPointPopup.hpp>
 #include <ThunderAuto/Popups/NewActionPopup.hpp>
+#include <ThunderAuto/Popups/NewFieldPopup.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <fstream>
 
 /**
  * Presents a single popup, without the rest of the app.
@@ -244,4 +247,31 @@ TEST_CASE_METHOD(LinkTrajectoryPointPopupTestFixture,
   CHECK_FALSE(isOpen());
   CHECK(waypoint().linkName() == "Link 1");
   CHECK_FALSE(canUndo());
+}
+
+//
+// New field
+//
+
+TEST_CASE_METHOD(PopupTestFixture, "NewFieldPopup.ShowsErrorForInvalidImage", "[NewFieldPopup]") {
+  const std::filesystem::path imagePath = GetTestOutputPath() / "NewFieldPopup.ppm";
+  std::filesystem::remove(imagePath);
+
+  NewFieldPopup popup;
+  open(popup);
+  type({"New Field", {"Field Image", "##Field Image Path"}}, imagePath.string());
+
+  // The image doesn't exist, so the button is disabled.
+  REQUIRE_NOTHROW(click({"New Field", {"Continue"}}));
+
+  // Still on the same page after trying to use something that isn't an image.
+  std::ofstream(imagePath) << "This is not an image";
+  REQUIRE_NOTHROW(click({"New Field", {"Continue"}}));
+
+  // Fixing the image is enough to be able to continue.
+  std::ofstream(imagePath) << "P6 1 1 255\nRGB";
+  click({"New Field", {"Continue"}});
+  click({"New Field", {"Done"}});
+  CHECK(popup.result() == NewFieldPopup::Result::CREATE);
+  CHECK(popup.field().customImagePath() == imagePath);
 }
