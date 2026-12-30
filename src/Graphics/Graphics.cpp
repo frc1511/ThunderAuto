@@ -48,7 +48,7 @@ void Graphics::applyUIStyle(bool darkMode) {
   style.Colors[ImGuiCol_MenuBarBg] = ThunderAutoColorPalette::kBackground;
 
   // CollapsingHeader & Selected Selectables
-  style.Colors[ImGuiCol_Header] = ThunderAutoColorPalette::kGrayLow;
+  style.Colors[ImGuiCol_Header] = ThunderAutoColorPalette::kBlueLow;
   style.Colors[ImGuiCol_HeaderHovered] = ThunderAutoColorPalette::kGrayMid;
   style.Colors[ImGuiCol_HeaderActive] = ThunderAutoColorPalette::kGrayHigh;
 
@@ -78,9 +78,9 @@ void Graphics::applyUIStyle(bool darkMode) {
 
   style.Colors[ImGuiCol_Tab] = ThunderAutoColorPalette::kGrayMid;
   style.Colors[ImGuiCol_TabHovered] = ThunderAutoColorPalette::kRedMid;
-  style.Colors[ImGuiCol_TabSelected] = ThunderAutoColorPalette::kRedHigh;
+  style.Colors[ImGuiCol_TabSelected] = ThunderAutoColorPalette::kRedLow;
   style.Colors[ImGuiCol_TabDimmed] = ThunderAutoColorPalette::kGrayLow;
-  style.Colors[ImGuiCol_TabDimmedSelected] = ThunderAutoColorPalette::kRedLow;
+  style.Colors[ImGuiCol_TabDimmedSelected] = ThunderAutoColorPalette::kRedVeryLow;
   style.Colors[ImGuiCol_DockingPreview] = ThunderAutoColorPalette::kRedLow;
 
   style.Colors[ImGuiCol_DragDropTarget] = ThunderAutoColorPalette::kYellowHigh;
@@ -137,7 +137,7 @@ void Graphics::updateUIScale(double scale) {
   style.UserSizes[UISIZE_REMOTE_UPDATE_PAGE_START_HEIGHT] = 150.f;
   // Popup sizes
   style.UserSizes[UISIZE_WELCOME_POPUP_WIDTH] = 630.f;
-  style.UserSizes[UISIZE_WELCOME_POPUP_HEIGHT] = 235.f;
+  style.UserSizes[UISIZE_WELCOME_POPUP_HEIGHT] = 215.f;
   style.UserSizes[UISIZE_WELCOME_POPUP_RECENT_PROJECT_COLUMN_WIDTH] = 225.f;
   style.UserSizes[UISIZE_WELCOME_POPUP_WINDOW_PADDING] = 20.f;
   style.UserSizes[UISIZE_NEW_FIELD_POPUP_START_WIDTH] = 800.f;
@@ -155,27 +155,17 @@ void Graphics::updateUIScale(double scale) {
   style.UserSizes[UISIZE_CSV_EXPORT_POPUP_START_WIDTH] = 550.f;
   style.UserSizes[UISIZE_CSV_EXPORT_POPUP_START_HEIGHT] = 100.f;
   style.UserSizes[UISIZE_NEW_TRAJECTORY_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_NEW_TRAJECTORY_POPUP_START_HEIGHT] = 250.f;
   style.UserSizes[UISIZE_RENAME_TRAJECTORY_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_RENAME_TRAJECTORY_POPUP_START_HEIGHT] = 100.f;
   style.UserSizes[UISIZE_DUPLICATE_TRAJECTORY_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_DUPLICATE_TRAJECTORY_POPUP_START_HEIGHT] = 100.f;
   style.UserSizes[UISIZE_NEW_AUTO_MODE_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_NEW_AUTO_MODE_POPUP_START_HEIGHT] = 250.f;
   style.UserSizes[UISIZE_RENAME_AUTO_MODE_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_RENAME_AUTO_MODE_POPUP_START_HEIGHT] = 100.f;
   style.UserSizes[UISIZE_DUPLICATE_AUTO_MODE_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_DUPLICATE_AUTO_MODE_POPUP_START_HEIGHT] = 100.f;
   style.UserSizes[UISIZE_LINK_TRAJECTORY_POINT_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_LINK_TRAJECTORY_POINT_POPUP_START_HEIGHT] = 250.f;
   style.UserSizes[UISIZE_LINK_TRAJECTORY_END_BEHAVIOR_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_LINK_TRAJECTORY_END_BEHAVIOR_POPUP_START_HEIGHT] = 250.f;
-  style.UserSizes[UISIZE_ADD_AUTO_MODE_STEP_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_ADD_AUTO_MODE_STEP_POPUP_START_HEIGHT] = 250.f;
+  style.UserSizes[UISIZE_ADD_AUTO_MODE_STEP_POPUP_WIDTH] = 320.f;
+  style.UserSizes[UISIZE_ADD_AUTO_MODE_STEP_POPUP_LIST_HEIGHT] = 300.f;
   style.UserSizes[UISIZE_NEW_ACTION_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_NEW_ACTION_POPUP_START_HEIGHT] = 250.f;
   style.UserSizes[UISIZE_RENAME_ACTION_POPUP_START_WIDTH] = 500.f;
-  style.UserSizes[UISIZE_RENAME_ACTION_POPUP_START_HEIGHT] = 100.f;
   style.UserSizes[UISIZE_RECURSIVE_ACTION_ERROR_POPUP_START_WIDTH] = 500.f;
   style.UserSizes[UISIZE_RECURSIVE_ACTION_ERROR_POPUP_START_HEIGHT] = 200.f;
   // Editor page sizes
@@ -184,7 +174,7 @@ void Graphics::updateUIScale(double scale) {
   // Trajectory Manager page sizes
   // Properties page sizes
   style.UserSizes[UISIZE_PROPERTIES_PAGE_TRAJECTORY_ITEM_LIST_CHILD_WINDOW_START_SIZE_Y] = 200.f;
-  style.UserSizes[UISIZE_PROPERTIES_PAGE_AUTO_MODE_STEP_LIST_CHILD_WINDOW_START_SIZE_Y] = 250.f;
+  style.UserSizes[UISIZE_PROPERTIES_PAGE_AUTO_MODE_STEP_LIST_CHILD_WINDOW_MIN_SIZE_Y] = 250.f;
   style.UserSizes[UISIZE_PROPERTIES_PAGE_ACTIONS_LIST_CHILD_WINDOW_START_SIZE_Y] = 50.f;
   // Actions page sizes
   style.UserSizes[UISIZE_ACTIONS_PAGE_ACTIONS_GROUP_CHILD_WINDOW_START_SIZE_Y] = 75.f;
@@ -192,7 +182,7 @@ void Graphics::updateUIScale(double scale) {
   style.UserSizes[UISIZE_NEW_ACTION_POPUP_CHILD_WINDOW_START_SIZE_Y] = 105.f;
   // Other sizes
   style.UserSizes[UISIZE_SELECTABLE_LIST_ITEM_SPACING_Y] = 10.f;
-  style.UserSizes[UISIZE_FIELD_NORMAL_LEFT_COLUMN_WIDTH] = 138.f;
+  style.UserSizes[UISIZE_FIELD_NORMAL_LEFT_COLUMN_WIDTH] = 165.f;
   style.UserSizes[UISIZE_INDENT_SMALL] = 10.f, style.UserSizes[UISIZE_INDENT_MEDIUM] = 20.f,
   style.UserSizes[UISIZE_INDENT_LARGE] = 30.f;
 

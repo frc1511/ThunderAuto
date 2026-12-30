@@ -4,9 +4,11 @@
 #include <ThunderAuto/Pages/ActionsPage.hpp>
 #include <ThunderAuto/Pages/EditorPage.hpp>
 #include <ThunderAuto/Pages/PropertiesPage.hpp>
+#include <ThunderAuto/Pages/TrajectoryManagerPage.hpp>
 #include <ThunderAuto/TrajectoryHelper.hpp>
 #include <ThunderAuto/UISizes.hpp>
 #include <IconsLucide.h>
+#include <imgui_internal.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -135,4 +137,308 @@ TEST_CASE_METHOD(PageTestFixture, "EditorPage.UpdatesLinkedRotationAfterDragging
   // It's a single change.
   history.undo();
   CHECK(history.currentState().trajectories == state.trajectories);
+}
+
+/**
+ * Presents the Properties and Trajectories pages with an auto mode:
+ *
+ *   Action "A"
+ *   Trajectory "First"
+ *   Action "B"
+ *   Switch condition "Switch"
+ *     CASE 1: Action "C"
+ *     DEFAULT: empty
+ *
+ * Trajectory "Next" starts where "First" ends, and "Another" doesn't.
+ */
+class AutoModeStepsTestFixture : public PageTestFixture {
+  EditorPage m_editorPage{history};
+  PropertiesPage m_propertiesPage{history, m_editorPage};
+  TrajectoryManagerPage m_trajectoriesPage{history, m_editorPage};
+
+  template <typename Step>
+  static std::unique_ptr<Step> makeStep(const std::string& name) {
+    return std::unique_ptr<Step>(static_cast<Step*>(MakeAutoModeStep(Step().type(), name).release()));
+  }
+
+ protected:
+  static constexpr const char* kStepList = "Auto Mode Steps Child Window";
+
+  AutoModeStepsTestFixture() {
+    ThunderAutoProjectState state;
+
+    auto makeTrajectory = [](double startX, double endX) {
+      using Waypoint = ThunderAutoTrajectorySkeletonWaypoint;
+      const Waypoint::HeadingWeights weights(1.0, 1.0);
+      return ThunderAutoTrajectorySkeleton(
+          {Waypoint(Point2d(wpi::units::meter_t(startX), 2_m), 0_deg, weights),
+           Waypoint(Point2d(wpi::units::meter_t(endX), 2_m), 0_deg, weights)},
+          0_deg, 0_deg);
+    };
+    state.trajectories["Another"] = makeTrajectory(5, 6);
+    state.trajectories["First"] = makeTrajectory(1, 2);
+    state.trajectories["Next"] = makeTrajectory(2, 3);
+    for (const char* action : {"A", "B", "C"}) {
+      state.addAction(action, ThunderAutoAction(ThunderAutoActionType::COMMAND));
+    }
+
+    auto switchStep = makeStep<ThunderAutoModeSwitchBranchStep>("Switch");
+    switchStep->caseBranches[1].push_back(makeStep<ThunderAutoModeActionStep>("C"));
+
+    auto& steps = state.autoModes["Auto"].steps;
+    steps.push_back(makeStep<ThunderAutoModeActionStep>("A"));
+    steps.push_back(makeStep<ThunderAutoModeTrajectoryStep>("First"));
+    steps.push_back(makeStep<ThunderAutoModeActionStep>("B"));
+    steps.push_back(std::move(switchStep));
+
+    state.editorState.view = ThunderAutoEditorState::View::AUTO_MODE;
+    state.editorState.autoModeEditorState.currentAutoModeName = "Auto";
+
+    m_editorPage.setupField(settings);
+    m_propertiesPage.setup(settings);
+
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.UserSizes[UISIZE_PROPERTIES_PAGE_START_WIDTH] = 400.f;
+    style.UserSizes[UISIZE_PROPERTIES_PAGE_START_HEIGHT] = 1000.f;
+
+    open(m_propertiesPage, state);
+    setPresentFunc([this]() {
+      bool isRunning = true;
+      ImGui::SetNextWindowPos(ImVec2(0.f, 0.f));
+      m_propertiesPage.present(&isRunning);
+      ImGui::SetNextWindowPos(ImVec2(500.f, 0.f));
+      m_trajectoriesPage.present(&isRunning);
+    });
+  }
+
+  static std::string describe(const ThunderAutoMode::StepDirectory& steps) {
+    std::string result;
+    for (const auto& step : steps) {
+      result += (result.empty() ? "" : ", ") + GetAutoModeStepItemName(*step);
+      if (step->type() == ThunderAutoModeStepType::BRANCH_BOOL) {
+        const auto& branchStep = static_cast<const ThunderAutoModeBoolBranchStep&>(*step);
+        result += "{" + describe(branchStep.trueBranch) + " | " + describe(branchStep.elseBranch) + "}";
+      } else if (step->type() == ThunderAutoModeStepType::BRANCH_SWITCH) {
+        const auto& branchStep = static_cast<const ThunderAutoModeSwitchBranchStep&>(*step);
+        result += "{";
+        for (const auto& [caseValue, caseBranch] : branchStep.caseBranches) {
+          result += std::to_string(caseValue) + ": " + describe(caseBranch) + " | ";
+        }
+        result += describe(branchStep.defaultBranch) + "}";
+      }
+    }
+    return result;
+  }
+
+  std::string steps() { return describe(currentSteps()); }
+
+  std::string selectedStep() {
+    ThunderAutoProjectState state = history.currentState();
+    const auto& path = state.editorState.autoModeEditorState.selectedStepPath;
+    return path ? GetAutoModeStepItemName(state.currentAutoMode().getStepAtPath(*path)) : "";
+  }
+
+  ItemPath stepPath(size_t index) {
+    const auto step = std::next(currentSteps().begin(), index)->get();
+    return {kStepList, {step->getID(), stepLabel(*step)}};
+  }
+
+  ItemPath branchPath(const std::string& label) {
+    ItemPath path = stepPath(3);
+    path.ids.push_back(label);
+    return path;
+  }
+
+  ItemPath stepInCase1Path() {
+    ItemPath path = branchPath("CASE 1");
+    const auto& switchStep = static_cast<const ThunderAutoModeSwitchBranchStep&>(*currentSteps().back());
+    const ThunderAutoModeStep& step = *switchStep.caseBranches.at(1).front();
+    path.ids.push_back(step.getID());
+    path.ids.push_back(stepLabel(step));
+    return path;
+  }
+
+  void openAddStepMenu() {
+    click({"Properties", {"+ Add Step"}});
+    REQUIRE(ImGui::GetCurrentContext()->OpenPopupStack.Size == 1);
+  }
+
+ private:
+  ThunderAutoProjectState m_state;
+
+  const ThunderAutoMode::StepDirectory& currentSteps() {
+    m_state = history.currentState();
+    return m_state.currentAutoMode().steps;
+  }
+
+  static std::string stepLabel(const ThunderAutoModeStep& step) {
+    return std::string(GetAutoModeStepIcon(step.type())) + "  " + GetAutoModeStepItemName(step);
+  }
+};
+
+TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.DropsStepBeforeOrAfter", "[PropertiesPage]") {
+  REQUIRE(steps() == "A, First, B, Switch{1: C | }");
+
+  drag(stepPath(0), stepPath(2), 0.25f);
+  CHECK(steps() == "First, A, B, Switch{1: C | }");
+  CHECK(selectedStep() == "A");
+
+  drag(stepPath(1), stepPath(2), 0.75f);
+  CHECK(steps() == "First, B, A, Switch{1: C | }");
+  CHECK(selectedStep() == "A");
+
+  drag(stepPath(2), stepPath(0), 0.25f);
+  CHECK(steps() == "A, First, B, Switch{1: C | }");
+  CHECK(selectedStep() == "A");
+
+  // Dropping a step back where it was isn't an edit, so undo still goes back to the previous edit.
+  drag(stepPath(0), stepPath(1), 0.25f);
+  CHECK(steps() == "A, First, B, Switch{1: C | }");
+  history.undo();
+  CHECK(steps() == "First, B, A, Switch{1: C | }");
+}
+
+TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.DropsStepInBranches", "[PropertiesPage]") {
+  // On an empty branch, and one that already has a step.
+  drag(stepPath(0), branchPath("DEFAULT"));
+  CHECK(steps() == "First, B, Switch{1: C | A}");
+  history.undo();
+
+  drag(stepPath(0), branchPath("CASE 1"));
+  CHECK(steps() == "First, B, Switch{1: C, A | }");
+  history.undo();
+
+  // Next to a step in a branch
+  drag(stepPath(0), stepInCase1Path(), 0.25f);
+  CHECK(steps() == "First, B, Switch{1: A, C | }");
+  history.undo();
+
+  // Out of a branch, below everything
+  const ItemBounds lastRow = findItem(branchPath("DEFAULT"));
+  drag(stepInCase1Path(), ImVec2(lastRow.x, lastRow.maxY + 100.f));
+  CHECK(steps() == "A, First, B, Switch{1:  | }, C");
+  CHECK(selectedStep() == "C");
+  history.undo();
+
+  // A branch can't be moved into itself.
+  drag(stepPath(3), branchPath("CASE 1"));
+  drag(stepPath(3), stepInCase1Path());
+  CHECK(steps() == "A, First, B, Switch{1: C | }");
+}
+
+TEST_CASE_METHOD(AutoModeStepsTestFixture,
+                 "PropertiesPage.InsertsTrajectoryAnywhereInStepList",
+                 "[PropertiesPage]") {
+  const std::vector<std::string> expectedSteps = {
+      "Next, A, First, B, Switch{1: C | }", "A, Next, First, B, Switch{1: C | }",
+      "A, First, Next, B, Switch{1: C | }", "A, First, B, Next, Switch{1: C | }"};
+
+  const ItemBounds firstStep = findItem(stepPath(0));
+  const float endY = findItem(stepPath(3)).maxY;
+
+  // Every position has to insert the trajectory, in the same order as the steps on the screen.
+  size_t expectedIndex = 0;
+  for (float y = firstStep.minY; y <= endY; y += 1.f) {
+    INFO("y: " << y - firstStep.minY);
+    drag({"Trajectories", {"Next"}}, ImVec2(firstStep.x, y));
+    const std::string newSteps = steps();
+    if (newSteps != expectedSteps[expectedIndex]) {
+      expectedIndex++;
+    }
+    REQUIRE(expectedIndex < expectedSteps.size());
+    REQUIRE(newSteps == expectedSteps[expectedIndex]);
+    CHECK(selectedStep() == "Next");
+    history.undo();
+  }
+  CHECK(expectedIndex == expectedSteps.size() - 1);
+}
+
+TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.AddsStepAfterSelected", "[PropertiesPage]") {
+  // Without a selected step, steps are added to the end.
+  openAddStepMenu();
+  typeIntoFocused("a");
+  pressKey(ImGuiKey_Enter);
+  CHECK(steps() == "A, First, B, Switch{1: C | }, Another");
+  history.undo();
+
+  // "Next" is listed before "Another", because it starts where the robot is.
+  click(stepPath(2));
+  openAddStepMenu();
+  typeIntoFocused("n");
+  pressKey(ImGuiKey_Enter);
+  CHECK(steps() == "A, First, B, Next, Switch{1: C | }");
+  CHECK(selectedStep() == "Next");
+
+  // Keep adding after the new step.
+  openAddStepMenu();
+  click({"/Steps", {"Actions", std::string(ICON_LC_PAPERCLIP) + "  C"}});
+  CHECK(steps() == "A, First, B, Next, C, Switch{1: C | }");
+
+  // Each of those is a single undo step.
+  history.undo();
+  history.undo();
+  CHECK(steps() == "A, First, B, Switch{1: C | }");
+}
+
+TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.AddsNewCondition", "[PropertiesPage]") {
+  click(stepPath(0));
+  openAddStepMenu();
+
+  // It needs a name.
+  click({"/Steps", {"Boolean", "###New Condition"}});
+  CHECK(steps() == "A, First, B, Switch{1: C | }");
+
+  // Pressing enter doesn't make a condition, since that could be a misspelled name.
+  click({"##Popup", {"##Search"}});
+  typeIntoFocused("Has Game Piece");
+  pressKey(ImGuiKey_Enter);
+  CHECK(steps() == "A, First, B, Switch{1: C | }");
+
+  click({"/Steps", {"Boolean", "###New Condition"}});
+  CHECK(steps() == "A, Has Game Piece{ | }, First, B, Switch{1: C | }");
+}
+
+TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.AddsStepToBranch", "[PropertiesPage]") {
+  click(stepPath(0));
+
+  ItemPath addButton = branchPath("DEFAULT");
+  addButton.ids.insert(addButton.ids.end(), {"DEFAULT", ICON_LC_PLUS});
+  click(addButton);
+  typeIntoFocused("B");
+  pressKey(ImGuiKey_Enter);
+  CHECK(steps() == "A, First, B, Switch{1: C | B}");
+  CHECK(selectedStep() == "B");
+}
+
+TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.HandlesUndoWhileAddingStep", "[PropertiesPage]") {
+  // Add a case, and then undo that while adding a step to it.
+  ThunderAutoProjectState state = history.currentState();
+  static_cast<ThunderAutoModeSwitchBranchStep&>(*state.currentAutoMode().steps.back()).caseBranches[2];
+  history.addState(state);
+
+  ItemPath addButton = branchPath("CASE 2");
+  addButton.ids.insert(addButton.ids.end(), {"CASE 2", ICON_LC_PLUS});
+  click(addButton);
+  CHECK(ImGui::GetCurrentContext()->OpenPopupStack.Size == 1);
+
+  history.undo();
+  runFrames(3);
+  CHECK(ImGui::GetCurrentContext()->OpenPopupStack.Size == 0);
+  CHECK(steps() == "A, First, B, Switch{1: C | }");
+}
+
+TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.AddsAndDeletesCases", "[PropertiesPage]") {
+  click(stepPath(3), ImGuiMouseButton_Right);
+  click({"##Popup", {ICON_LC_PLUS "  Add Case"}});
+  click({"##Menu", {"Add"}});
+  CHECK(steps() == "A, First, B, Switch{0:  | 1: C | }");
+
+  // Delete a case that contains the selected step.
+  click(stepInCase1Path());
+  CHECK(selectedStep() == "C");
+  click(branchPath("CASE 1"), ImGuiMouseButton_Right);
+  click({"##Popup", {ICON_LC_TRASH "  Delete Case"}});
+  runFrames(2);
+  CHECK(steps() == "A, First, B, Switch{0:  | }");
+  CHECK(selectedStep() == "");
 }

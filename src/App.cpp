@@ -227,9 +227,6 @@ void App::presentProjectPages() {
       m_projectEvent = ProjectEvent::LINK_TRAJECTORY_POINT;
       m_linkTrajectoryPointPopup.prepareForOpen();
       break;
-    case AUTO_MODE_ADD_STEP:
-      m_projectEvent = ProjectEvent::ADD_AUTO_MODE_STEP;
-      break;
     case TRAJECTORY_START_BEHAVIOR_LINK:
       m_projectEvent = ProjectEvent::LINK_TRAJECTORY_END_BEHAVIOR;
       m_linkTrajectoryEndBehaviorPopup.setupForCurrentTrajectory(true);
@@ -341,9 +338,6 @@ void App::presentProjectEventPopups() {
       break;
     case LINK_TRAJECTORY_POINT:
       presentLinkTrajectoryPointPopup();
-      break;
-    case ADD_AUTO_MODE_STEP:
-      presentAddAutoModeStepPopup();
       break;
     case NEW_ACTION:
       presentNewActionPopup();
@@ -1124,19 +1118,6 @@ void App::presentLinkTrajectoryPointPopup() {
   bool showingPopup = true;
 
   m_linkTrajectoryPointPopup.present(&showingPopup);
-
-  if (showingPopup)
-    return;
-
-  m_projectEvent = ProjectEvent::NONE;
-}
-
-void App::presentAddAutoModeStepPopup() {
-  ImGui::OpenPopup(m_addAutoModeStepPopup.name());
-
-  bool showingPopup = true;
-
-  m_addAutoModeStepPopup.present(&showingPopup);
 
   if (showingPopup)
     return;

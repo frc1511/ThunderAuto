@@ -1020,8 +1020,21 @@ void PropertiesPage::presentAutoModeProperties(ThunderAutoProjectState& state) {
     return;
 
   presentAutoModeStepList(state);
+
+  const float footerStartY = ImGui::GetCursorPosY();
+
+  if (ImGui::Button("+ Add Step", ImVec2(ImGui::GetContentRegionAvail().x, 0.f))) {
+    m_addAutoModeStepPopup.open();
+  }
+  if (m_addAutoModeStepPopup.present()) {
+    m_shouldRevealSelectedStep = true;
+    state = m_history.currentState();
+  }
+
   presentAutoModeSelectedStepProperties(state);
   presentAutoModeSpeedConstraintProperties(state);
+
+  m_autoModeFooterHeight = ImGui::GetCursorPosY() - footerStartY;
 }
 
 void PropertiesPage::presentAutoModeStepList(ThunderAutoProjectState& state) {
@@ -1029,28 +1042,74 @@ void PropertiesPage::presentAutoModeStepList(ThunderAutoProjectState& state) {
 
   auto scopedID = ImGui::Scoped::ID("Auto Mode Steps List");
 
-  ThunderAutoModeStepDirectoryPath rootPath;
+  m_isRevealingSelectedStep = m_shouldRevealSelectedStep;
+  m_shouldRevealSelectedStep = false;
 
   {
-    auto scopedChildWindow = ImGui::Scoped::ChildWindow(
-        "Auto Mode Steps Child Window",
-        ImVec2(0.f, GET_UISIZE(PROPERTIES_PAGE_AUTO_MODE_STEP_LIST_CHILD_WINDOW_START_SIZE_Y)),
-        ImGuiChildFlags_ResizeY | ImGuiChildFlags_Borders);
+    // Use all of the space that isn't needed by everything below the list.
+    const float height = std::max(ImGui::GetContentRegionAvail().y - m_autoModeFooterHeight,
+                                  GET_UISIZE(PROPERTIES_PAGE_AUTO_MODE_STEP_LIST_CHILD_WINDOW_MIN_SIZE_Y));
+
+    auto scopedChildWindow = ImGui::Scoped::ChildWindow("Auto Mode Steps Child Window", ImVec2(0.f, height),
+                                                        ImGuiChildFlags_Borders);
 
     ThunderAutoMode& autoMode = state.currentAutoMode();
 
     ThunderAutoModeStepTrajectoryBehaviorTreeNode behaviorTree =
         autoMode.getTrajectoryBehaviorTree(state.trajectories);
 
-    (void)drawAutoModeStepsTree(rootPath, autoMode.steps, behaviorTree, std::nullopt, true, true, state);
+    const ThunderAutoModeStepDirectoryPath rootPath;
+    drawAutoModeStepsTree(rootPath, autoMode.steps, behaviorTree, std::nullopt, true, true, state);
+
+    if (autoMode.steps.empty()) {
+      auto scopedTextColor =
+          ImGui::Scoped::StyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+      ImGui::TextWrapped("No steps yet. Drag trajectories and actions here, or use the button below.");
+    }
+
+    // Dropping something below the last step adds it to the end of the auto mode.
+    const ImVec2 emptyRegion = ImGui::GetContentRegionAvail();
+    ImGui::Dummy(ImVec2(std::max(emptyRegion.x, 1.f), std::max(emptyRegion.y, ImGui::GetFrameHeight())));
+    if (auto scopedDragTarget = ImGui::Scoped::DragDropTarget()) {
+      if (acceptAutoModeStepDrop(GetAutoModeStepDropLocationAtEnd(rootPath, autoMode.steps))) {
+        const ImVec2 rectMin = ImGui::GetItemRectMin();
+        m_autoModeDropPreview = ImRect(rectMin.x, rectMin.y, ImGui::GetItemRectMax().x, rectMin.y);
+      }
+    }
+
+    // Show where something would be dropped. This is drawn last, so that steps don't cover it.
+    if (m_autoModeDropPreview) {
+      ImDrawList* drawList = ImGui::GetWindowDrawList();
+      const ImU32 color = ImGui::GetColorU32(ImGuiCol_DragDropTarget);
+      const ImRect& rect = *m_autoModeDropPreview;
+      if (rect.GetHeight() > 0.f) {
+        drawList->AddRect(rect.Min, rect.Max, color, 0.f, 0, GET_UISIZE(LINE_THICKNESS));
+      } else {
+        drawList->AddLine(rect.Min, rect.Max, color, GET_UISIZE(LINE_THICKNESS));
+      }
+      m_autoModeDropPreview = std::nullopt;
+    }
   }
 
-  // Dropping trajectories and actions into the child window adds them as steps to the end of the auto mode.
-  (void)autoModeStepDragDropTarget(rootPath, AutoModeStepDragDropInsertMethod::INTO, false, state);
-
-  if (ImGui::Button("+ Add Step", ImVec2(ImGui::GetContentRegionAvail().x, 0.f))) {
-    m_event = Event::AUTO_MODE_ADD_STEP;
+  if (m_pendingAutoModeEdit) {
+    if (m_pendingAutoModeEdit(state)) {
+      m_history.addState(state);
+    }
+    m_pendingAutoModeEdit = nullptr;
   }
+}
+
+// Don't leave any space between steps, so that something can be dropped anywhere in the list. Taller steps
+// make up for that.
+static void pushAutoModeStepRowStyle() {
+  const float framePaddingY =
+      ImGui::GetStyle().FramePadding.y + GET_UISIZE(SELECTABLE_LIST_ITEM_SPACING_Y) / 6.f;
+  ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, framePaddingY);
+  ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, 0.f);
+}
+
+static void popAutoModeStepRowStyle() {
+  ImGui::PopStyleVar(2);
 }
 
 bool PropertiesPage::drawAutoModeStepTreeNode(
@@ -1061,75 +1120,27 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
     bool isFirstTrajectoryStep,
     bool isLastTrajectoryStep,
     ThunderAutoProjectState& state) {
-  // Space in between steps to allow for drag-and-drop.
-  {
-    auto scopedPadding = ImGui::Scoped::StyleVarY(ImGuiStyleVar_ItemSpacing, 0.f);
-
-    const float spacingX = std::max(ImGui::GetContentRegionAvail().x, 1.f);
-    const float spacingY = GET_UISIZE(SELECTABLE_LIST_ITEM_SPACING_Y) / 3.f;
-    (void)ImGui::InvisibleButton("Drag Separator", ImVec2(spacingX, spacingY));
-
-    bool shouldStop =
-        autoModeStepDragDropTarget(stepPath, AutoModeStepDragDropInsertMethod::BEFORE, true, state);
-    if (shouldStop) {
-      return true;
-    }
-  }
-
-  // Draw the tree node for the step.
-
   const ThunderAutoModeStepTrajectoryBehavior& stepBehavior = stepBehaviorTree.behavior;
+
+  ThunderAutoModeEditorState& editorState = state.editorState.autoModeEditorState;
+  const bool isStepSelected = (editorState.selectedStepPath == stepPath);
+
+  const bool isBranch = (step->type() == ThunderAutoModeStepType::BRANCH_BOOL ||
+                         step->type() == ThunderAutoModeStepType::BRANCH_SWITCH);
 
   ImGuiTreeNodeFlags treeNodeFlags = ImGuiTreeNodeFlags_DrawLinesFull | ImGuiTreeNodeFlags_FramePadding |
                                      ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DefaultOpen;
-  std::string treeNodeLabel;
-  bool warnNoItemSelected = false;
-
-  switch (step->type()) {
-    using enum ThunderAutoModeStepType;
-    case ACTION: {
-      const ThunderAutoModeActionStep& actionStep = reinterpret_cast<const ThunderAutoModeActionStep&>(*step);
-
-      bool noActionSelected = warnNoItemSelected = actionStep.actionName.empty();
-      treeNodeLabel =
-          fmt::format(ICON_LC_PAPERCLIP "  {}", noActionSelected ? "<none>" : actionStep.actionName);
-      treeNodeFlags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_Bullet;
-      break;
-    }
-    case TRAJECTORY: {
-      const ThunderAutoModeTrajectoryStep& trajectoryStep =
-          reinterpret_cast<const ThunderAutoModeTrajectoryStep&>(*step);
-
-      bool noTrajectorySelected = warnNoItemSelected = trajectoryStep.trajectoryName.empty();
-      treeNodeLabel =
-          fmt::format(ICON_LC_ROUTE "  {}", noTrajectorySelected ? "<none>" : trajectoryStep.trajectoryName);
-      treeNodeFlags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_Bullet;
-      break;
-    }
-    case BRANCH_BOOL: {
-      const ThunderAutoModeBoolBranchStep& branchStep =
-          reinterpret_cast<const ThunderAutoModeBoolBranchStep&>(*step);
-
-      bool noConditionSelected = warnNoItemSelected = branchStep.conditionName.empty();
-      treeNodeLabel =
-          fmt::format(ICON_LC_TOGGLE_RIGHT "  {}", noConditionSelected ? "<none>" : branchStep.conditionName);
-      break;
-    }
-    case BRANCH_SWITCH: {
-      const ThunderAutoModeSwitchBranchStep& branchStep =
-          reinterpret_cast<const ThunderAutoModeSwitchBranchStep&>(*step);
-
-      bool noConditionSelected = warnNoItemSelected = branchStep.conditionName.empty();
-      treeNodeLabel =
-          fmt::format(ICON_LC_LIST_ORDERED "  {}", noConditionSelected ? "<none>" : branchStep.conditionName);
-      break;
-    }
-    default:
-      ThunderAutoUnreachable("Invalid auto mode step type");
+  if (!isBranch) {
+    treeNodeFlags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_Bullet;
+  }
+  if (isStepSelected) {
+    treeNodeFlags |= ImGuiTreeNodeFlags_Selected;
   }
 
-  ThunderAutoModeEditorState& editorState = state.editorState.autoModeEditorState;
-  bool isStepSelected = (editorState.selectedStepPath == stepPath);
+  const std::string& itemName = GetAutoModeStepItemName(*step);
+  const bool warnNoItemSelected = itemName.empty();
+  const std::string treeNodeLabel =
+      fmt::format("{}  {}", GetAutoModeStepIcon(step->type()), warnNoItemSelected ? "<none>" : itemName);
 
   bool noStartPose = false, noEndPose = false, startPoseMismatch = false;
   if (stepBehavior.runsTrajectory) {
@@ -1145,13 +1156,39 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
     ImGui::PushStyleColor(ImGuiCol_Text, (ImU32)ThunderAutoColorPalette::kYellow);
   }
 
-  ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, 0.f);
-  auto scopedTreeNode = ImGui::Scoped::TreeNodeEx(
-      treeNodeLabel.c_str(), treeNodeFlags | (isStepSelected ? ImGuiTreeNodeFlags_Selected : 0));
-  ImGui::PopStyleVar();
+  if (m_isRevealingSelectedStep && editorState.selectedStepPath &&
+      editorState.selectedStepPath->hasParentPath(stepPath)) {
+    ImGui::SetNextItemOpen(true);
+  }
+
+  const float insertLineStartX = ImGui::GetCursorScreenPos().x;
+
+  pushAutoModeStepRowStyle();
+  auto scopedTreeNode = ImGui::Scoped::TreeNodeEx(treeNodeLabel.c_str(), treeNodeFlags);
+  popAutoModeStepRowStyle();
 
   if (warn) {
     ImGui::PopStyleColor();
+  }
+
+  if (m_isRevealingSelectedStep && isStepSelected) {
+    ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
+  }
+
+  const bool isExpandedBranch = isBranch && scopedTreeNode;
+
+  // Drop something on the top half of a step to insert it before, or on the bottom half to insert it after.
+  if (auto scopedDragTarget = ImGui::Scoped::DragDropTarget()) {
+    const ImVec2 rectMin = ImGui::GetItemRectMin(), rectMax = ImGui::GetItemRectMax();
+
+    // The space below an expanded branch belongs to the steps inside of it.
+    const bool isBefore = isExpandedBranch || ImGui::GetMousePos().y < (rectMin.y + rectMax.y) / 2.f;
+
+    using enum AutoModeStepInsertMethod;
+    if (acceptAutoModeStepDrop({stepPath, isBefore ? BEFORE : AFTER})) {
+      const float insertY = isBefore ? rectMin.y : rectMax.y;
+      m_autoModeDropPreview = ImRect(insertLineStartX, insertY, rectMax.x, insertY);
+    }
   }
 
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && warn) {
@@ -1190,15 +1227,17 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
   // Right-click the step.
   if (auto popup = ImGui::Scoped::PopupContextItem()) {
     if (ImGui::MenuItem(ICON_LC_TRASH "  Delete")) {
-      ThunderAutoLogger::Info("Deleting auto mode step at \"{}\"", ThunderAutoModeStepPathToString(stepPath));
-      state.currentAutoModeDeleteStep(stepPath);
-      m_history.addState(state);
-      return true;
+      m_pendingAutoModeEdit = [stepPath](ThunderAutoProjectState& state) {
+        ThunderAutoLogger::Info("Deleting auto mode step at \"{}\"",
+                                ThunderAutoModeStepPathToString(stepPath));
+        state.currentAutoModeDeleteStep(stepPath);
+        return true;
+      };
     }
 
     // Cases can be added to switch branches.
     if (step->type() == ThunderAutoModeStepType::BRANCH_SWITCH) {
-      ThunderAutoModeSwitchBranchStep& branchStep = reinterpret_cast<ThunderAutoModeSwitchBranchStep&>(*step);
+      const auto& branchStep = static_cast<const ThunderAutoModeSwitchBranchStep&>(*step);
 
       if (auto scopedMenu = ImGui::Scoped::Menu(ICON_LC_PLUS "  Add Case")) {
         static int newCaseValue = 0;
@@ -1207,10 +1246,14 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
         bool isNewCaseValueUsed = branchStep.caseBranches.contains(newCaseValue);
         auto scopedDisabled = ImGui::Scoped::Disabled(isNewCaseValueUsed);
         if (ImGui::Button("Add")) {
-          ThunderAutoLogger::Info("Adding case {} to switch branch at \"{}\"", newCaseValue,
-                                  ThunderAutoModeStepPathToString(stepPath));
-          branchStep.caseBranches[newCaseValue] = std::list<std::unique_ptr<ThunderAutoModeStep>>{};
-          m_history.addState(state);
+          m_pendingAutoModeEdit = [stepPath, caseValue = newCaseValue](ThunderAutoProjectState& state) {
+            ThunderAutoLogger::Info("Adding case {} to switch branch at \"{}\"", caseValue,
+                                    ThunderAutoModeStepPathToString(stepPath));
+            auto& branchStep = static_cast<ThunderAutoModeSwitchBranchStep&>(
+                state.currentAutoMode().getStepAtPath(stepPath));
+            branchStep.caseBranches[caseValue].clear();
+            return true;
+          };
 
           newCaseValue = 0;
           ImGui::CloseCurrentPopup();
@@ -1230,179 +1273,151 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
     ImGui::Text("%s", treeNodeLabel.c_str());
   }
 
-  // Draw any child steps.
-  switch (step->type()) {
-    using enum ThunderAutoModeStepType;
-    case ACTION:
-      break;
-    case TRAJECTORY:
-      break;
-    case BRANCH_BOOL: {
-      ThunderAutoModeBoolBranchStep& branchStep = reinterpret_cast<ThunderAutoModeBoolBranchStep&>(*step);
-
-      if (scopedTreeNode) {
-        // True Branch
-        {
-          auto scopedTrueBranchTreeNode =
-              ImGui::Scoped::TreeNodeEx("TRUE", treeNodeFlags | ImGuiTreeNodeFlags_AllowOverlap);
-
-          const ThunderAutoModeStepDirectoryPath trueChildStepPath = stepPath.boolBranch(true);
-
-          if (autoModeStepDragDropTarget(trueChildStepPath, AutoModeStepDragDropInsertMethod::INTO, true,
-                                         state))
-            return true;
-
-          // Editor display/hide button.
-          ImGui::SameLine();
-          if (presentRightAlignedEyeButton(1, branchStep.editorDisplayTrueBranch)) {
-            branchStep.editorDisplayTrueBranch = !branchStep.editorDisplayTrueBranch;
-            m_history.addState(state, false);
-          }
-
-          // Branch Steps
-          if (scopedTrueBranchTreeNode) {
-            bool shouldStop = drawAutoModeStepsTree(
-                trueChildStepPath, branchStep.trueBranch, stepBehaviorTree.childrenMap.at(true),
-                previousStepEndPose, isFirstTrajectoryStep, isLastTrajectoryStep, state);
-            if (shouldStop) {
-              return true;
-            }
-          }
-        }
-
-        // False Branch
-        {
-          auto scopedFalseBranchTreeNode =
-              ImGui::Scoped::TreeNodeEx("FALSE", treeNodeFlags | ImGuiTreeNodeFlags_AllowOverlap);
-
-          const ThunderAutoModeStepDirectoryPath falseChildStepPath = stepPath.boolBranch(false);
-
-          if (autoModeStepDragDropTarget(falseChildStepPath, AutoModeStepDragDropInsertMethod::INTO, true,
-                                         state))
-            return true;
-
-          // Editor display/hide button.
-          ImGui::SameLine();
-          if (presentRightAlignedEyeButton(0, !branchStep.editorDisplayTrueBranch)) {
-            branchStep.editorDisplayTrueBranch = !branchStep.editorDisplayTrueBranch;
-            m_history.addState(state, false);
-          }
-
-          // Branch Steps
-          if (scopedFalseBranchTreeNode) {
-            bool shouldStop = drawAutoModeStepsTree(
-                falseChildStepPath, branchStep.elseBranch, stepBehaviorTree.childrenMap.at(false),
-                previousStepEndPose, isFirstTrajectoryStep, isLastTrajectoryStep, state);
-            if (shouldStop) {
-              return true;
-            }
-          }
-        }
-      }
-      break;
-    }
-    case BRANCH_SWITCH: {
-      ThunderAutoModeSwitchBranchStep& branchStep = reinterpret_cast<ThunderAutoModeSwitchBranchStep&>(*step);
-
-      if (scopedTreeNode) {
-        for (auto& [caseValue, caseBranch] : branchStep.caseBranches) {
-          // Case Branch
-          {
-            std::string label = fmt::format("CASE {}", caseValue);
-
-            auto scopedCaseBranchTreeNode =
-                ImGui::Scoped::TreeNodeEx(label.c_str(), treeNodeFlags | ImGuiTreeNodeFlags_AllowOverlap);
-
-            const ThunderAutoModeStepDirectoryPath caseChildStepPath = stepPath.switchBranchCase(caseValue);
-
-            if (autoModeStepDragDropTarget(caseChildStepPath, AutoModeStepDragDropInsertMethod::INTO, true,
-                                           state))
-              return true;
-
-            // Right-click
-            if (auto popup = ImGui::Scoped::PopupContextItem()) {
-              if (ImGui::MenuItem(ICON_LC_TRASH "  Delete Case")) {
-                ThunderAutoLogger::Info("Deleting case {} from switch branch at \"{}\"", caseValue,
-                                        ThunderAutoModeStepPathToString(stepPath));
-                branchStep.caseBranches.erase(caseValue);
-                if (!branchStep.editorDisplayDefaultBranch &&
-                    branchStep.editorDisplayCaseBranch == caseValue) {
-                  branchStep.editorDisplayDefaultBranch = true;
-                }
-                m_history.addState(state);
-                break;
-              }
-            }
-
-            // Editor display/hide button.
-            ImGui::SameLine();
-            if (presentRightAlignedEyeButton(caseValue,
-                                             !branchStep.editorDisplayDefaultBranch &&
-                                                 branchStep.editorDisplayCaseBranch == caseValue)) {
-              if (branchStep.editorDisplayDefaultBranch || branchStep.editorDisplayCaseBranch != caseValue) {
-                branchStep.editorDisplayCaseBranch = caseValue;
-                branchStep.editorDisplayDefaultBranch = false;
-                m_history.addState(state, false);
-              }
-            }
-
-            // Branch Steps
-            if (scopedCaseBranchTreeNode) {
-              bool shouldStop = drawAutoModeStepsTree(
-                  caseChildStepPath, caseBranch, stepBehaviorTree.childrenMap.at(caseValue),
-                  previousStepEndPose, isFirstTrajectoryStep, isLastTrajectoryStep, state);
-              if (shouldStop) {
-                return true;
-              }
-            }
-          }
-        }
-
-        // Default Branch
-        {
-          auto scopedDefaultBranchTreeNode =
-              ImGui::Scoped::TreeNodeEx("DEFAULT", treeNodeFlags | ImGuiTreeNodeFlags_AllowOverlap);
-
-          const ThunderAutoModeStepDirectoryPath defaultChildStepPath = stepPath.switchBranchDefault();
-
-          if (autoModeStepDragDropTarget(defaultChildStepPath, AutoModeStepDragDropInsertMethod::INTO, true,
-                                         state)) {
-            return true;
-          }
-
-          // Editor display/hide button.
-          ImGui::SameLine();
-          {
-            auto scopedID = ImGui::Scoped::ID("Default Branch Eye Button");
-            if (presentRightAlignedEyeButton(0, branchStep.editorDisplayDefaultBranch)) {
-              if (!branchStep.editorDisplayDefaultBranch) {
-                branchStep.editorDisplayDefaultBranch = true;
-              }
-              m_history.addState(state, false);
-            }
-          }
-
-          // Branch Steps
-          if (scopedDefaultBranchTreeNode) {
-            bool shouldStop = drawAutoModeStepsTree(defaultChildStepPath, branchStep.defaultBranch,
-                                                    stepBehaviorTree.childrenVec.at(0), previousStepEndPose,
-                                                    isFirstTrajectoryStep, isLastTrajectoryStep, state);
-            if (shouldStop) {
-              return true;
-            }
-          }
-        }
-      }
-      break;
-    }
-    default:
-      ThunderAutoUnreachable("Invalid auto mode step type");
+  if (!isExpandedBranch) {
+    return false;
   }
 
-  return false;
+  // Draw any child steps.
+
+  if (step->type() == ThunderAutoModeStepType::BRANCH_BOOL) {
+    auto& branchStep = static_cast<ThunderAutoModeBoolBranchStep&>(*step);
+
+    for (const bool condition : {true, false}) {
+      const bool shouldToggleDisplay = drawAutoModeBranchTreeNode(
+          stepPath.boolBranch(condition), condition ? branchStep.trueBranch : branchStep.elseBranch,
+          stepBehaviorTree.childrenMap.at(condition), previousStepEndPose, isFirstTrajectoryStep,
+          isLastTrajectoryStep, branchStep.editorDisplayTrueBranch == condition, state);
+      if (shouldToggleDisplay) {
+        branchStep.editorDisplayTrueBranch = !branchStep.editorDisplayTrueBranch;
+        m_history.addState(state, false);
+      }
+    }
+
+  } else {
+    auto& branchStep = static_cast<ThunderAutoModeSwitchBranchStep&>(*step);
+
+    for (auto& [caseValue, caseBranch] : branchStep.caseBranches) {
+      const bool isDisplayed =
+          !branchStep.editorDisplayDefaultBranch && branchStep.editorDisplayCaseBranch == caseValue;
+      const bool shouldDisplay = drawAutoModeBranchTreeNode(
+          stepPath.switchBranchCase(caseValue), caseBranch, stepBehaviorTree.childrenMap.at(caseValue),
+          previousStepEndPose, isFirstTrajectoryStep, isLastTrajectoryStep, isDisplayed, state);
+      if (shouldDisplay && !isDisplayed) {
+        branchStep.editorDisplayCaseBranch = caseValue;
+        branchStep.editorDisplayDefaultBranch = false;
+        m_history.addState(state, false);
+      }
+    }
+
+    const bool shouldDisplayDefault = drawAutoModeBranchTreeNode(
+        stepPath.switchBranchDefault(), branchStep.defaultBranch, stepBehaviorTree.childrenVec.at(0),
+        previousStepEndPose, isFirstTrajectoryStep, isLastTrajectoryStep,
+        branchStep.editorDisplayDefaultBranch, state);
+    if (shouldDisplayDefault && !branchStep.editorDisplayDefaultBranch) {
+      branchStep.editorDisplayDefaultBranch = true;
+      m_history.addState(state, false);
+    }
+  }
+
+  return true;
 }
 
-bool PropertiesPage::drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPath& parentPath,
+bool PropertiesPage::drawAutoModeBranchTreeNode(
+    const ThunderAutoModeStepDirectoryPath& path,
+    std::list<std::unique_ptr<ThunderAutoModeStep>>& steps,
+    const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
+    std::optional<wpi::math::Pose2d> previousStepEndPose,
+    bool isFirstTrajectoryStep,
+    bool isLastTrajectoryStep,
+    bool isDisplayedInEditor,
+    ThunderAutoProjectState& state) {
+  const ThunderAutoModeStepDirectoryPath::Node& branch = path.path().back();
+  const std::string label = GetAutoModeBranchLabel(branch);
+
+  const std::optional<ThunderAutoModeStepPath>& selectedStepPath =
+      state.editorState.autoModeEditorState.selectedStepPath;
+  if (m_isRevealingSelectedStep && selectedStepPath && selectedStepPath->hasParentPath(path)) {
+    ImGui::SetNextItemOpen(true);
+  }
+
+  pushAutoModeStepRowStyle();
+  auto scopedTreeNode = ImGui::Scoped::TreeNodeEx(
+      label.c_str(), ImGuiTreeNodeFlags_DrawLinesFull | ImGuiTreeNodeFlags_FramePadding |
+                         ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DefaultOpen |
+                         ImGuiTreeNodeFlags_AllowOverlap);
+  popAutoModeStepRowStyle();
+
+  // Dropping something on the name of the branch adds it to the end of the branch.
+  if (auto scopedDragTarget = ImGui::Scoped::DragDropTarget()) {
+    if (acceptAutoModeStepDrop(GetAutoModeStepDropLocationAtEnd(path, steps))) {
+      m_autoModeDropPreview = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    }
+  }
+
+  // Right-click a case.
+  if (branch.directoryType == ThunderAutoModeStepDirectoryPath::Node::Type::SWITCH_CASE) {
+    if (auto popup = ImGui::Scoped::PopupContextItem()) {
+      if (ImGui::MenuItem(ICON_LC_TRASH "  Delete Case")) {
+        m_pendingAutoModeEdit = [path, caseValue = branch.caseBranchValue,
+                                 stepPath = path.parentPath().step(static_cast<int>(branch.stepIndex))](
+                                    ThunderAutoProjectState& state) {
+          ThunderAutoLogger::Info("Deleting case {} from switch branch at \"{}\"", caseValue,
+                                  ThunderAutoModeStepPathToString(stepPath));
+          auto& branchStep =
+              static_cast<ThunderAutoModeSwitchBranchStep&>(state.currentAutoMode().getStepAtPath(stepPath));
+          branchStep.caseBranches.erase(caseValue);
+          if (!branchStep.editorDisplayDefaultBranch && branchStep.editorDisplayCaseBranch == caseValue) {
+            branchStep.editorDisplayDefaultBranch = true;
+          }
+
+          // The selected step might have been deleted too.
+          auto& selectedStepPath = state.editorState.autoModeEditorState.selectedStepPath;
+          if (selectedStepPath && selectedStepPath->hasParentPath(path)) {
+            selectedStepPath = std::nullopt;
+          }
+          return true;
+        };
+      }
+    }
+  }
+
+  // Buttons on the right.
+
+  bool isDisplayButtonClicked = false;
+  {
+    auto scopedID = ImGui::Scoped::ID(label.c_str());
+    auto scopedSpacing = ImGui::Scoped::StyleVarY(ImGuiStyleVar_ItemSpacing, 0.f);
+
+    const float buttonSize = ImGui::GetFrameHeight();
+
+    ImGui::SameLine();
+    const float unusedWidth = ImGui::GetContentRegionAvail().x - buttonSize * 2.f;
+    if (unusedWidth > 0.f) {
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + unusedWidth);
+    }
+
+    if (presentIconButton(ICON_LC_PLUS, buttonSize, false)) {
+      m_addAutoModeStepPopup.openForBranch(path);
+    }
+    ImGui::SetItemTooltip("Add a step to %s", label.c_str());
+
+    ImGui::SameLine(0.f, 0.f);
+    isDisplayButtonClicked =
+        presentIconButton(isDisplayedInEditor ? ICON_LC_EYE "###Display" : ICON_LC_EYE_OFF "###Display",
+                          buttonSize, !isDisplayedInEditor);
+    ImGui::SetItemTooltip(isDisplayedInEditor ? "%s is shown on the field" : "Show %s on the field",
+                          label.c_str());
+  }
+
+  if (scopedTreeNode) {
+    drawAutoModeStepsTree(path, steps, behaviorTree, previousStepEndPose, isFirstTrajectoryStep,
+                          isLastTrajectoryStep, state);
+  }
+
+  return isDisplayButtonClicked;
+}
+
+void PropertiesPage::drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPath& parentPath,
                                            std::list<std::unique_ptr<ThunderAutoModeStep>>& steps,
                                            const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
                                            std::optional<wpi::math::Pose2d> originalPreviousStepEndPose,
@@ -1416,6 +1431,7 @@ bool PropertiesPage::drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPat
   std::optional<wpi::math::Pose2d> previousStepEndPose = originalPreviousStepEndPose;
   ThunderAutoModeStepPath stepPath(parentPath, 0);
   size_t stepIndex = 0;
+  bool isLastStepExpanded = false;
   for (auto& step : steps) {
     stepPath.setStepIndex(stepIndex);
 
@@ -1430,121 +1446,130 @@ bool PropertiesPage::drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPat
     const ThunderAutoModeStepTrajectoryBehaviorTreeNode& stepBehaviorTree =
         behaviorTree.childrenVec.at(stepIndex);
 
-    bool shouldStop =
+    isLastStepExpanded =
         drawAutoModeStepTreeNode(stepPath, step, stepBehaviorTree, previousStepEndPose, first, last, state);
-    if (shouldStop) {
-      return true;
-    }
 
     previousStepEndPose = stepBehaviorTree.behavior.endPose;
     stepIndex++;
   }
 
-  // Space at the bottom to allow for drag-and-drop.
-  {
-    auto scopedID = ImGui::Scoped::ID("Bottom Drag Target");
-    auto scopedPadding = ImGui::Scoped::StyleVarY(ImGuiStyleVar_ItemSpacing, 0.f);
-
-    const float spacingX = std::max(ImGui::GetContentRegionAvail().x, 1.f);
-    const float spacingY = GET_UISIZE(SELECTABLE_LIST_ITEM_SPACING_Y) / 3.f;
-    (void)ImGui::InvisibleButton("Drag Separator", ImVec2(spacingX, spacingY));
-
-    bool shouldStop;
-    if (steps.empty()) {
-      shouldStop =
-          autoModeStepDragDropTarget(parentPath, AutoModeStepDragDropInsertMethod::INTO, true, state);
-    } else {
-      shouldStop = autoModeStepDragDropTarget(stepPath, AutoModeStepDragDropInsertMethod::AFTER, true, state);
-    }
-
-    if (shouldStop) {
-      return true;
+  // Nothing can be dropped below an expanded branch, so leave some space for that. The end of the auto mode
+  // already has space.
+  if (isLastStepExpanded && parentPath.depth() > 0) {
+    ImGui::Dummy(ImVec2(std::max(ImGui::GetContentRegionAvail().x, 1.f), ImGui::GetFrameHeight() / 2.f));
+    if (auto scopedDragTarget = ImGui::Scoped::DragDropTarget()) {
+      if (acceptAutoModeStepDrop({stepPath, AutoModeStepInsertMethod::AFTER})) {
+        const ImVec2 rectMin = ImGui::GetItemRectMin();
+        m_autoModeDropPreview = ImRect(rectMin.x, rectMin.y, ImGui::GetItemRectMax().x, rectMin.y);
+      }
     }
   }
-
-  return false;
 }
 
-bool PropertiesPage::autoModeStepDragDropTarget(
-    std::variant<ThunderAutoModeStepPath, ThunderAutoModeStepDirectoryPath> closestStepOrDirectoryPath,
-    AutoModeStepDragDropInsertMethod insertMethod,
-    bool acceptAutoModeSteps,
-    ThunderAutoProjectState& state) {
-  using enum AutoModeStepDragDropInsertMethod;
+PropertiesPage::AutoModeStepDropLocation PropertiesPage::GetAutoModeStepDropLocationAtEnd(
+    const ThunderAutoModeStepDirectoryPath& directoryPath,
+    const std::list<std::unique_ptr<ThunderAutoModeStep>>& steps) {
+  using enum AutoModeStepInsertMethod;
+  if (steps.empty()) {
+    return {directoryPath, INTO};
+  }
+  return {directoryPath.step(static_cast<int>(steps.size()) - 1), AFTER};
+}
 
-  if (auto scopedDragTarget = ImGui::Scoped::DragDropTarget()) {
-    const ImGuiPayload* payload = nullptr;
-    if (acceptAutoModeSteps && (payload = ImGui::AcceptDragDropPayload("Auto Mode Step"))) {
-      ThunderAutoModeStepPath payloadPath =
-          DeserializeAutoModeStepPathFromDragDrop(payload->Data, payload->DataSize);
+bool PropertiesPage::CanMoveAutoModeStep(const ThunderAutoModeStepPath& stepPath,
+                                         const AutoModeStepDropLocation& location) {
+  using enum AutoModeStepInsertMethod;
 
-      // Move the step.
-
-      bool moveWasSuccessful = false;
-
-      if (insertMethod == INTO) {
-        auto directoryPath = std::get<ThunderAutoModeStepDirectoryPath>(closestStepOrDirectoryPath);
-        ThunderAutoLogger::Info("Drag and drop auto mode step from \"{}\" into \"{}\"",
-                                ThunderAutoModeStepPathToString(payloadPath),
-                                ThunderAutoModeStepDirectoryPathToString(directoryPath));
-
-        moveWasSuccessful = state.currentAutoModeMoveStepIntoDirectory(payloadPath, directoryPath);
-      } else {
-        auto stepPath = std::get<ThunderAutoModeStepPath>(closestStepOrDirectoryPath);
-        ThunderAutoLogger::Info("Drag and drop auto mode step from \"{}\" to {} \"{}\"",
-                                ThunderAutoModeStepPathToString(payloadPath),
-                                (insertMethod == BEFORE ? "before" : "after"),
-                                ThunderAutoModeStepPathToString(stepPath));
-
-        if (insertMethod == BEFORE) {
-          moveWasSuccessful = state.currentAutoModeMoveStepBeforeOther(payloadPath, stepPath);
-        } else if (insertMethod == AFTER) {
-          moveWasSuccessful = state.currentAutoModeMoveStepAfterOther(payloadPath, stepPath);
-        }
-      }
-      if (moveWasSuccessful) {
-        m_history.addState(state);
-      } else {
-        ThunderAutoLogger::Warn("Failed to move auto mode step");
-      }
-      return moveWasSuccessful;
-
-    } else {
-      std::unique_ptr<ThunderAutoModeStep> newStep;
-
-      // Make a new step from the dropped payload.
-      if ((payload = ImGui::AcceptDragDropPayload("Action"))) {
-        std::string payloadActionName = reinterpret_cast<const char*>(payload->Data);
-        auto actionStep = std::make_unique<ThunderAutoModeActionStep>();
-        actionStep->actionName = payloadActionName;
-        newStep = std::move(actionStep);
-      } else if ((payload = ImGui::AcceptDragDropPayload("Trajectory"))) {
-        std::string payloadTrajectoryName = reinterpret_cast<const char*>(payload->Data);
-        auto trajectoryStep = std::make_unique<ThunderAutoModeTrajectoryStep>();
-        trajectoryStep->trajectoryName = payloadTrajectoryName;
-        newStep = std::move(trajectoryStep);
-      }
-
-      // Add the new step.
-      if (newStep) {
-        if (insertMethod == INTO) {
-          auto directoryPath = std::get<ThunderAutoModeStepDirectoryPath>(closestStepOrDirectoryPath);
-          state.currentAutoModeInsertStepInDirectory(directoryPath, std::move(newStep));
-        } else {
-          auto stepPath = std::get<ThunderAutoModeStepPath>(closestStepOrDirectoryPath);
-          if (insertMethod == BEFORE) {
-            state.currentAutoModeInsertStepBeforeOther(stepPath, std::move(newStep));
-          } else if (insertMethod == AFTER) {
-            state.currentAutoModeInsertStepAfterOther(stepPath, std::move(newStep));
-          }
-        }
-        m_history.addState(state);
-        return true;
-      }
-    }
+  if (location.method == INTO) {
+    return !std::get<ThunderAutoModeStepDirectoryPath>(location.path).hasParentPath(stepPath);
   }
 
-  return false;
+  const auto& otherStepPath = std::get<ThunderAutoModeStepPath>(location.path);
+  if (otherStepPath == stepPath || otherStepPath.hasParentPath(stepPath)) {
+    return false;
+  }
+
+  const bool isAlreadyThere =
+      otherStepPath.directoryPath() == stepPath.directoryPath() &&
+      (location.method == BEFORE ? stepPath.stepIndex() + 1 == otherStepPath.stepIndex()
+                                 : stepPath.stepIndex() == otherStepPath.stepIndex() + 1);
+  return !isAlreadyThere;
+}
+
+bool PropertiesPage::acceptAutoModeStepDrop(const AutoModeStepDropLocation& location) {
+  using enum AutoModeStepInsertMethod;
+
+  const ImGuiDragDropFlags flags =
+      ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect;
+
+  const ImGuiPayload* payload = ImGui::GetDragDropPayload();
+  if (!payload) {
+    return false;
+  }
+
+  if (payload->IsDataType("Auto Mode Step")) {
+    ThunderAutoModeStepPath payloadPath =
+        DeserializeAutoModeStepPathFromDragDrop(payload->Data, payload->DataSize);
+
+    if (!CanMoveAutoModeStep(payloadPath, location) ||
+        !(payload = ImGui::AcceptDragDropPayload("Auto Mode Step", flags))) {
+      return false;
+    }
+
+    if (payload->IsDelivery()) {
+      m_shouldRevealSelectedStep = true;
+      m_pendingAutoModeEdit = [location, payloadPath](ThunderAutoProjectState& state) {
+        if (location.method == INTO) {
+          const auto& directoryPath = std::get<ThunderAutoModeStepDirectoryPath>(location.path);
+          ThunderAutoLogger::Info("Drag and drop auto mode step from \"{}\" into \"{}\"",
+                                  ThunderAutoModeStepPathToString(payloadPath),
+                                  ThunderAutoModeStepDirectoryPathToString(directoryPath));
+          return state.currentAutoModeMoveStepIntoDirectory(payloadPath, directoryPath);
+        }
+
+        const auto& stepPath = std::get<ThunderAutoModeStepPath>(location.path);
+        ThunderAutoLogger::Info("Drag and drop auto mode step from \"{}\" to {} \"{}\"",
+                                ThunderAutoModeStepPathToString(payloadPath),
+                                (location.method == BEFORE ? "before" : "after"),
+                                ThunderAutoModeStepPathToString(stepPath));
+        return location.method == BEFORE ? state.currentAutoModeMoveStepBeforeOther(payloadPath, stepPath)
+                                         : state.currentAutoModeMoveStepAfterOther(payloadPath, stepPath);
+      };
+    }
+    return true;
+  }
+
+  const bool isAction = payload->IsDataType("Action");
+  if (!isAction && !payload->IsDataType("Trajectory")) {
+    return false;
+  }
+
+  payload = ImGui::AcceptDragDropPayload(isAction ? "Action" : "Trajectory", flags);
+  if (!payload) {
+    return false;
+  }
+
+  if (payload->IsDelivery()) {
+    m_shouldRevealSelectedStep = true;
+    m_pendingAutoModeEdit = [location, isAction, name = std::string(static_cast<const char*>(payload->Data))](
+                                ThunderAutoProjectState& state) {
+      std::unique_ptr<ThunderAutoModeStep> newStep = MakeAutoModeStep(
+          isAction ? ThunderAutoModeStepType::ACTION : ThunderAutoModeStepType::TRAJECTORY, name);
+
+      if (location.method == INTO) {
+        state.currentAutoModeInsertStepInDirectory(std::get<ThunderAutoModeStepDirectoryPath>(location.path),
+                                                   std::move(newStep));
+      } else if (location.method == BEFORE) {
+        state.currentAutoModeInsertStepBeforeOther(std::get<ThunderAutoModeStepPath>(location.path),
+                                                   std::move(newStep));
+      } else {
+        state.currentAutoModeInsertStepAfterOther(std::get<ThunderAutoModeStepPath>(location.path),
+                                                  std::move(newStep));
+      }
+      return true;
+    };
+  }
+  return true;
 }
 
 std::vector<uint8_t> PropertiesPage::SerializeAutoModeStepPathForDragDrop(
@@ -1600,7 +1625,11 @@ void PropertiesPage::presentAutoModeSelectedStepProperties(ThunderAutoProjectSta
   auto scopedID = ImGui::Scoped::ID("Selected Step Properties");
 
   if (!editorState.selectedStepPath.has_value()) {
+    // As tall as the properties of a step, so that the list of steps doesn't change size.
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("No step selected");
+    ImGui::SameLine();
+    ImGui::Dummy(ImVec2(0.f, ImGui::GetFrameHeight()));
     return;
   }
 
@@ -1840,39 +1869,17 @@ PropertiesPage::GetAllActionSelections(const ThunderAutoTrajectorySkeleton& skel
   return actionSelections;
 }
 
-bool PropertiesPage::presentRightAlignedEyeButton(int id, bool isEyeOpen) {
-  auto scopedID = ImGui::Scoped::ID(id);
-
+bool PropertiesPage::presentIconButton(const char* icon, float size, bool isGrayedOut) {
   const ImGuiStyle& style = ImGui::GetStyle();
 
-  const float buttonDimension = style.FontSizeBase + style.FramePadding.y * 2.0f;
-  const ImVec2 buttonSize = ImVec2(buttonDimension, buttonDimension);
+  auto scopedButtonColor = ImGui::Scoped::StyleColor(ImGuiCol_Button, 0);
+  auto scopedButtonHoverColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonHovered, 0);
+  auto scopedButtonActiveColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonActive, 0);
+  auto scopedBorderColor = ImGui::Scoped::StyleColor(ImGuiCol_Border, 0);
+  auto scopedTextColor = ImGui::Scoped::StyleColor(
+      ImGuiCol_Text, style.Colors[isGrayedOut ? ImGuiCol_TextDisabled : ImGuiCol_Text]);
 
-  const float regionAvailWidth = ImGui::GetContentRegionAvail().x;
-  if (regionAvailWidth > buttonSize.x) {
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + regionAvailWidth - buttonSize.x);
-  }
-
-  ImVec4 buttonColor = style.Colors[ImGuiCol_Button];
-  buttonColor.w = 0.f;
-  auto scopedButtonColor = ImGui::Scoped::StyleColor(ImGuiCol_Button, buttonColor);
-  auto scopedButtonHoverColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonHovered, buttonColor);
-  auto scopedButtonActiveColor = ImGui::Scoped::StyleColor(ImGuiCol_ButtonActive, buttonColor);
-  auto scopedBorderColor = ImGui::Scoped::StyleColor(ImGuiCol_Border, buttonColor);
-
-  const char* buttonIcon = isEyeOpen ? ICON_LC_EYE : ICON_LC_EYE_OFF;
-
-  if (!isEyeOpen) {  // Gray out the closed eye icon
-    ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
-  }
-
-  bool result = ImGui::Button(buttonIcon, buttonSize);
-
-  if (!isEyeOpen) {
-    ImGui::PopStyleColor();
-  }
-
-  return result;
+  return ImGui::Button(icon, ImVec2(size, size));
 }
 
 bool PropertiesPage::presentActionProperty(const char* name,

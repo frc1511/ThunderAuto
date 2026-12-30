@@ -20,7 +20,6 @@
 #include <ThunderAuto/Popups/DuplicateAutoModePopup.hpp>
 #include <ThunderAuto/Popups/LinkTrajectoryPointPopup.hpp>
 #include <ThunderAuto/Popups/LinkTrajectoryEndBehaviorPopup.hpp>
-#include <ThunderAuto/Popups/AddAutoModeStepPopup.hpp>
 #include <ThunderAuto/Popups/NewActionPopup.hpp>
 #include <ThunderAuto/Popups/RenameActionPopup.hpp>
 #include <ThunderAuto/Popups/RecursiveActionErrorPopup.hpp>
@@ -82,7 +81,6 @@ class App {
     DUPLICATE_AUTO_MODE,
 
     LINK_TRAJECTORY_POINT,
-    ADD_AUTO_MODE_STEP,
 
     NEW_ACTION,
     RENAME_ACTION,
@@ -119,7 +117,6 @@ class App {
   DuplicateAutoModePopup m_duplicateAutoModePopup{m_documentEditManager, m_editorPage};
   LinkTrajectoryPointPopup m_linkTrajectoryPointPopup{m_documentEditManager};
   LinkTrajectoryEndBehaviorPopup m_linkTrajectoryEndBehaviorPopup{m_documentEditManager};
-  AddAutoModeStepPopup m_addAutoModeStepPopup{m_documentEditManager, m_editorPage};
   NewActionPopup m_newActionPopup{m_documentEditManager};
   RenameActionPopup m_renameActionPopup{m_documentEditManager};
   RecursiveActionErrorPopup m_recursiveActionErrorPopup;
@@ -215,7 +212,6 @@ class App {
   void presentDuplicateAutoModePopup();
   void presentLinkTrajectoryPointPopup();
   void presentLinkTrajectoryEndBehaviorPopup();
-  void presentAddAutoModeStepPopup();
   void presentNewActionPopup();
   void presentRenameActionPopup();
   void presentRecursiveActionErrorPopup();

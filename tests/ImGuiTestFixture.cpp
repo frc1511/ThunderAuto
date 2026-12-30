@@ -4,6 +4,7 @@
 #include <ThunderAuto/UISizes.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <imgui_internal.h>
+#include <cmath>
 
 // Tall enough that nothing has to be scrolled into view.
 static constexpr ImVec2 kDisplaySize(1300.f, 2000.f);
@@ -100,7 +101,7 @@ bool ImGuiTestFixture::moveMouseOverWindowUntil(const std::string& windowName,
   return false;
 }
 
-void ImGuiTestFixture::click(const ItemPath& path, ImGuiMouseButton button) {
+ImGuiTestFixture::ItemBounds ImGuiTestFixture::findItem(const ItemPath& path) {
   std::string pathDescription = path.window;
   for (const auto& pathID : path.ids) {
     const std::string* str = std::get_if<std::string>(&pathID);
@@ -124,8 +125,30 @@ void ImGuiTestFixture::click(const ItemPath& path, ImGuiMouseButton button) {
 
   // ImGui doesn't keep track of where items are, so move the mouse over the window until it hovers the item.
   // This also works for disabled items, which won't react to the click just like in the real app.
-  REQUIRE(
-      moveMouseOverWindowUntil(path.window, [&]() { return ImGui::GetCurrentContext()->HoveredId == id; }));
+  auto isHovered = [&]() { return ImGui::GetCurrentContext()->HoveredId == id; };
+  REQUIRE(moveMouseOverWindowUntil(path.window, isHovered));
+
+  // Find the edges of the item.
+  ImGuiIO& io = ImGui::GetIO();
+  const ImVec2 position = io.MousePos;
+  auto findEdge = [&](float direction) {
+    float y = position.y;
+    do {
+      y += direction;
+      io.AddMousePosEvent(position.x, y);
+      runFrames();
+    } while (isHovered());
+    return y - direction;
+  };
+  const ItemBounds bounds{.x = position.x, .minY = findEdge(-1.f), .maxY = findEdge(1.f)};
+
+  io.AddMousePosEvent(position.x, position.y);
+  runFrames(2);
+  return bounds;
+}
+
+void ImGuiTestFixture::click(const ItemPath& path, ImGuiMouseButton button) {
+  findItem(path);
 
   ImGuiIO& io = ImGui::GetIO();
   io.AddMouseButtonEvent(button, true);
@@ -136,6 +159,40 @@ void ImGuiTestFixture::click(const ItemPath& path, ImGuiMouseButton button) {
 
 void ImGuiTestFixture::type(const ItemPath& path, const std::string& text) {
   click(path);
+  typeIntoFocused(text);
+}
+
+void ImGuiTestFixture::typeIntoFocused(const std::string& text) {
+  runFrames(kFramesUntilVisible);
   ImGui::GetIO().AddInputCharactersUTF8(text.c_str());
   runFrames(2);
+}
+
+void ImGuiTestFixture::pressKey(ImGuiKey key) {
+  ImGui::GetIO().AddKeyEvent(key, true);
+  runFrames();
+  ImGui::GetIO().AddKeyEvent(key, false);
+  runFrames(2);
+}
+
+void ImGuiTestFixture::drag(const ItemPath& path, const ItemPath& targetPath, float fractionY) {
+  const ItemBounds target = findItem(targetPath);
+  drag(path, ImVec2(target.x, std::lerp(target.minY, target.maxY, fractionY)));
+}
+
+void ImGuiTestFixture::drag(const ItemPath& path, ImVec2 targetPosition) {
+  findItem(path);
+
+  ImGuiIO& io = ImGui::GetIO();
+  // Stay clear of the arrow of tree nodes, because clicking on that expands or collapses them.
+  io.AddMousePosEvent(io.MousePos.x + 40.f, io.MousePos.y);
+  runFrames(2);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  runFrames();
+  io.AddMousePosEvent(io.MousePos.x + 20.f, io.MousePos.y);
+  runFrames();
+  io.AddMousePosEvent(targetPosition.x, targetPosition.y);
+  runFrames(3);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  runFrames(3);
 }

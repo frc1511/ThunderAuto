@@ -1,6 +1,5 @@
 #include <ThunderAuto/Popups/WelcomePopup.hpp>
 #include <ThunderAuto/Platform/Platform.hpp>
-#include <ThunderAuto/ImGuiScopedField.hpp>
 #include <ThunderAuto/ColorPalette.hpp>
 #include <ThunderAuto/Logger.hpp>
 #include <IconsLucide.h>
@@ -104,74 +103,16 @@ void WelcomePopup::present(bool* running) {
 
     ImGui::NewLine();
 
-    // New Project.
-    {
-      auto scopedField = ImGui::ScopedField::Builder("New Project")
-                             .customLeftColumn([]() {
-                               {
-                                 auto scopedFont = ImGui::Scoped::Font(FontLibrary::get().boldFont, 0.f);
-                                 ImGui::Text(ICON_LC_FILE "  New Project");
-                               }
+    const ImVec2 buttonSize(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight() * 1.5f);
 
-                               {
-                                 const ImGuiStyle& style = ImGui::GetStyle();
-                                 auto scopedFont = ImGui::Scoped::Font(NULL, style.FontSizeBase * 0.75f);
-                                 ImGui::Text("Create a new project");
-                               }
-                             })
-                             .build();
-
-      if (ImGui::Button("New Project")) {
-        m_result = Result::NEW_PROJECT;
-      }
+    if (ImGui::Button(ICON_LC_FILE "  New Project", buttonSize)) {
+      m_result = Result::NEW_PROJECT;
     }
-
-    ImGui::Spacing();
-    ImGui::Spacing();
-
-    // Open Project.
-    {
-      auto scopedField = ImGui::ScopedField::Builder("Open Project")
-                             .customLeftColumn([]() {
-                               {
-                                 auto scopedFont = ImGui::Scoped::Font(FontLibrary::get().boldFont, 0.f);
-                                 ImGui::Text(ICON_LC_FOLDER_OPEN "  Open Project");
-                               }
-                               {
-                                 const ImGuiStyle& style = ImGui::GetStyle();
-                                 auto scopedFont = ImGui::Scoped::Font(NULL, style.FontSizeBase * 0.75f);
-                                 ImGui::Text("Open an existing project");
-                               }
-                             })
-                             .build();
-
-      if (ImGui::Button("Open Project")) {
-        m_result = Result::OPEN_PROJECT;
-      }
+    if (ImGui::Button(ICON_LC_FOLDER_OPEN "  Open Project", buttonSize)) {
+      m_result = Result::OPEN_PROJECT;
     }
-
-    ImGui::Spacing();
-    ImGui::Spacing();
-
-    // Documentation
-    {
-      auto scopedField = ImGui::ScopedField::Builder("Documentation")
-                             .customLeftColumn([]() {
-                               {
-                                 auto scopedFont = ImGui::Scoped::Font(FontLibrary::get().boldFont, 0.f);
-                                 ImGui::Text(ICON_LC_BOOK "  Documentation");
-                               }
-                               {
-                                 const ImGuiStyle& style = ImGui::GetStyle();
-                                 auto scopedFont = ImGui::Scoped::Font(NULL, style.FontSizeBase * 0.75f);
-                                 ImGui::Text("Open the documentation");
-                               }
-                             })
-                             .build();
-
-      if (ImGui::Button("Documentation")) {
-        getPlatform().openURL("https://frc1511.github.io/thunderauto");
-      }
+    if (ImGui::Button(ICON_LC_BOOK "  Documentation", buttonSize)) {
+      getPlatform().openURL("https://frc1511.github.io/thunderauto");
     }
   }
 

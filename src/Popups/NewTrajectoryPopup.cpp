@@ -7,8 +7,7 @@
 
 void NewTrajectoryPopup::present(bool* running) {
   ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), false, ImVec2(0.5f, 0.5f));
-  ImGui::SetNextWindowSize(
-      ImVec2(GET_UISIZE(NEW_TRAJECTORY_POPUP_START_WIDTH), GET_UISIZE(NEW_TRAJECTORY_POPUP_START_HEIGHT)));
+  ImGui::SetNextWindowSize(ImVec2(GET_UISIZE(NEW_TRAJECTORY_POPUP_START_WIDTH), 0.f));
 
   auto scopedPopup = ImGui::Scoped::PopupModal(name(), nullptr, ImGuiWindowFlags_AlwaysAutoResize);
   if (!scopedPopup || !*running) {

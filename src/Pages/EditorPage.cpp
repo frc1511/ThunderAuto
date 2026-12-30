@@ -32,6 +32,8 @@ static const ImU32 kHandleSelectedColor = ThunderAutoColorPalette::kYellowMid;
 static const ImU32 kActionColor = ThunderAutoColorPalette::kOrangeMid;
 static const ImU32 kActionSelectedColor = ThunderAutoColorPalette::kOrangeHigh;
 
+static const ImU32 kFieldImageTint = IM_COL32(170, 170, 170, 255);
+
 static const ImU32 kAutoModeTrajectoryStepColor = ThunderAutoColorPalette::kBlueMid;
 static const ImU32 kAutoModeTrajectoryStepColorSelected = ThunderAutoColorPalette::kBlueHigh;
 static const ImU32 kAutoModeTrajectoryStepColorNotActive = IM_COL32(64, 64, 64, 255);
@@ -318,8 +320,9 @@ void EditorPage::presentField(ImRect bb) {
   ImDrawList* drawList = ImGui::GetWindowDrawList();
 
   if (m_fieldTexture) {
-    // Background image.
-    drawList->AddImage(m_fieldTexture->id(), bb.Min, bb.Max);
+    // Background image, dimmed so that it doesn't compete with what's drawn on top of it.
+    drawList->AddImage(m_fieldTexture->id(), bb.Min, bb.Max, ImVec2(0.f, 0.f), ImVec2(1.f, 1.f),
+                       kFieldImageTint);
     return;
   }
 

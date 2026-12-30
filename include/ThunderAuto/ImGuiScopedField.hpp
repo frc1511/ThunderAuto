@@ -30,6 +30,7 @@ class ScopedField final {
       LeftColumnBuildFunc buildLeft = m_leftColumnBuildFunc;
       if (!buildLeft) {
         buildLeft = [&]() {
+          ImGui::AlignTextToFramePadding();
           ImGui::Text("%s", m_text);
           if (m_tooltip) {
             ImGui::SameLine();
