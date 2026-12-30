@@ -292,7 +292,5 @@ TEST_CASE("AutoModeProblems.AgreesWithThunderLib", "[AutoModeProblems]") {
   CHECK(numRunnable > 1000);
   CHECK(numBlocked > 1000);
   CHECK(numUnexplained == 0);
-
-  // ThunderLib misses some rare problems after a switch branch that is the first step.
-  CHECK(numExtra < 10);
+  CHECK(numExtra == 0);
 }
