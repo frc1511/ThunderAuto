@@ -6,6 +6,7 @@ list(FILTER THUNDERAUTO_TESTS_SRC EXCLUDE REGEX "/src/(main\\.cpp|Platform/.*|Gr
 add_executable(ThunderAutoTests
   ${THUNDERAUTO_TESTS_SRC}
   "AppTests.cpp"
+  "AutoModeProblemsTests.cpp"
   "FakePlatform.cpp"
   "ImGuiTestFixture.cpp"
   "PageTests.cpp"

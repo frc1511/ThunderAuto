@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ThunderAuto/AutoModeProblems.hpp>
 #include <ThunderAuto/DocumentEditManager.hpp>
 #include <ThunderAuto/Pages/Page.hpp>
 #include <ThunderAuto/Pages/EditorPage.hpp>
@@ -32,6 +33,9 @@ class PropertiesPage : public Page {
 
   // Trajectory steps that are displayed in the editor, which are numbered in this order.
   std::vector<ThunderAutoModeStepPath> m_displayedTrajectorySteps;
+
+  // Everything that's wrong with the current auto mode.
+  std::vector<AutoModeProblem> m_autoModeProblems;
 
   // Whether to scroll to the selected step the next time that the steps are drawn.
   bool m_shouldRevealSelectedStep = false;
@@ -110,27 +114,15 @@ class PropertiesPage : public Page {
   // Draw a step and everything inside of it. Returns true if the step is a branch that is expanded.
   bool drawAutoModeStepTreeNode(const ThunderAutoModeStepPath& path,
                                 std::unique_ptr<ThunderAutoModeStep>& step,
-                                const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
-                                std::optional<wpi::math::Pose2d> previousStepEndPose,
-                                bool isFirstTrajectoryStep,
-                                bool isLastTrajectoryStep,
                                 ThunderAutoProjectState& state);
   void drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPath& path,
                              std::list<std::unique_ptr<ThunderAutoModeStep>>& steps,
-                             const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
-                             std::optional<wpi::math::Pose2d> previousStepEndPose,
-                             bool isFirstTrajectoryStep,
-                             bool isLastTrajectoryStep,
                              ThunderAutoProjectState& state);
 
   // Draw one of the branches of a branch step. Returns true if the button to display it in the editor was
   // clicked.
   bool drawAutoModeBranchTreeNode(const ThunderAutoModeStepDirectoryPath& path,
                                   std::list<std::unique_ptr<ThunderAutoModeStep>>& steps,
-                                  const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
-                                  std::optional<wpi::math::Pose2d> previousStepEndPose,
-                                  bool isFirstTrajectoryStep,
-                                  bool isLastTrajectoryStep,
                                   bool isDisplayedInEditor,
                                   ThunderAutoProjectState& state);
 
@@ -162,6 +154,19 @@ class PropertiesPage : public Page {
   static ThunderAutoModeStepPath DeserializeAutoModeStepPathFromDragDrop(void* data, size_t size);
 
   void presentAutoModeSelectedStepProperties(ThunderAutoProjectState& state);
+  // Explain what's wrong with the selected step, and how it can be fixed.
+  void presentAutoModeSelectedStepProblems(ThunderAutoProjectState& state);
+
+  // Present buttons to fix a trajectory that doesn't start where the previous one ends. Returns the fixed
+  // state if one was clicked.
+  std::optional<ThunderAutoProjectState> presentAutoModeProblemFixes(const AutoModeProblem& problem,
+                                                                     const ThunderAutoProjectState& state);
+
+  // Mention problems inside of a step (or anywhere in the auto mode if not specified), with a button to
+  // select the first one.
+  void presentAutoModeProblemsInside(const std::optional<ThunderAutoModeStepPath>& stepPath,
+                                     ThunderAutoProjectState& state);
+
   void presentAutoModeSelectedActionStepProperties(ThunderAutoModeActionStep& step,
                                                    ThunderAutoProjectState& state);
   void presentAutoModeSelectedTrajectoryStepProperties(ThunderAutoModeTrajectoryStep& step,

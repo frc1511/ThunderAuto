@@ -1,7 +1,24 @@
 #include <ThunderAuto/Pages/AutoModeManagerPage.hpp>
+#include <ThunderAuto/AutoModeProblems.hpp>
 #include <ThunderAuto/ColorPalette.hpp>
 #include <IconsLucide.h>
 #include <imgui_raii.h>
+
+static void presentProblems(std::span<const AutoModeProblem> problems) {
+  static constexpr size_t kMaxProblems = 5;
+  for (const AutoModeProblem& problem : problems.first(std::min(problems.size(), kMaxProblems))) {
+    const std::string& name = problem.itemName;
+    ImGui::Text(ICON_LC_TRIANGLE_ALERT " %s: %s",
+                name.empty() ? ThunderAutoModeStepTypeToString(problem.stepType) : name.c_str(),
+                problem.message().c_str());
+  }
+  if (problems.size() > kMaxProblems) {
+    ImGui::Text("%zu more...", problems.size() - kMaxProblems);
+  }
+  if (std::ranges::any_of(problems, &AutoModeProblem::isAutoModeBlocked)) {
+    ImGui::Text("The robot won't run this auto mode until this is fixed.");
+  }
+}
 
 void AutoModeManagerPage::present(bool* running) {
   m_event = Event::NONE;
@@ -26,10 +43,8 @@ void AutoModeManagerPage::present(bool* running) {
     const bool isAutoModeSelected =
         isInAutoModeState && (autoModeName == autoModeEditorState.currentAutoModeName);
 
-    // TODO: Only compute once for both properties page and auto mode manager page.
-    ThunderAutoModeStepTrajectoryBehavior trajectoryBehavior =
-        autoMode.getTrajectoryBehavior(state.trajectories);
-    if (trajectoryBehavior.errorInfo) {
+    const std::vector<AutoModeProblem> problems = FindAutoModeProblems(autoMode, state.trajectories);
+    if (!problems.empty()) {
       ImGui::PushStyleColor(ImGuiCol_Text, (ImU32)ThunderAutoColorPalette::kYellow);
     }
 
@@ -47,19 +62,12 @@ void AutoModeManagerPage::present(bool* running) {
       m_history.addState(state);
     }
 
-    if (trajectoryBehavior.errorInfo) {
+    if (!problems.empty()) {
       ImGui::PopStyleColor();
 
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
         auto scopedTooltip = ImGui::Scoped::Tooltip();
-        if (trajectoryBehavior.errorInfo.isTrajectoryMissing) {
-          ImGui::Text(ICON_LC_TRIANGLE_ALERT
-                      " Contains one or more references to\nnon-existent trajectories");
-        }
-        if (trajectoryBehavior.errorInfo.containsNonContinuousSequence) {
-          ImGui::Text(ICON_LC_TRIANGLE_ALERT
-                      " Contains one or more sequences of\nnon-continuous trajectory steps");
-        }
+        presentProblems(problems);
       }
     }
 

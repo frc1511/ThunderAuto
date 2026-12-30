@@ -1,5 +1,6 @@
 #include <ThunderAuto/Pages/PropertiesPage.hpp>
 
+#include <ThunderAuto/AutoModeProblems.hpp>
 #include <ThunderAuto/ImGuiScopedField.hpp>
 #include <ThunderAuto/FontLibrary.hpp>
 #include <ThunderAuto/ColorPalette.hpp>
@@ -10,6 +11,7 @@
 #include <imgui_raii.h>
 #include <imgui_internal.h>
 #include <spdlog/fmt/fmt.h>
+#include <spdlog/fmt/ranges.h>
 #include <limits>
 
 static const ImU32 kWarningTextColor = IM_COL32(255, 242, 0, 255);
@@ -1019,6 +1021,8 @@ void PropertiesPage::presentAutoModeProperties(ThunderAutoProjectState& state) {
   if (editorState.currentAutoModeName.empty())
     return;
 
+  m_autoModeProblems = FindAutoModeProblems(state.currentAutoMode(), state.trajectories);
+
   presentAutoModeStepList(state);
 
   const float footerStartY = ImGui::GetCursorPosY();
@@ -1057,11 +1061,8 @@ void PropertiesPage::presentAutoModeStepList(ThunderAutoProjectState& state) {
 
     m_displayedTrajectorySteps = EditorPage::GetDisplayedTrajectorySteps(autoMode);
 
-    ThunderAutoModeStepTrajectoryBehaviorTreeNode behaviorTree =
-        autoMode.getTrajectoryBehaviorTree(state.trajectories);
-
     const ThunderAutoModeStepDirectoryPath rootPath;
-    drawAutoModeStepsTree(rootPath, autoMode.steps, behaviorTree, std::nullopt, true, true, state);
+    drawAutoModeStepsTree(rootPath, autoMode.steps, state);
 
     if (autoMode.steps.empty()) {
       auto scopedTextColor =
@@ -1101,6 +1102,11 @@ void PropertiesPage::presentAutoModeStepList(ThunderAutoProjectState& state) {
   }
 }
 
+static std::string describeStepsWithProblems(size_t count, bool isInsideStep) {
+  return fmt::format("{} step{}{} {} a problem.", count, count == 1 ? "" : "s", isInsideStep ? " inside" : "",
+                     count == 1 ? "has" : "have");
+}
+
 // Don't leave any space between steps, so that something can be dropped anywhere in the list. Taller steps
 // make up for that.
 static void pushAutoModeStepRowStyle() {
@@ -1117,13 +1123,7 @@ static void popAutoModeStepRowStyle() {
 bool PropertiesPage::drawAutoModeStepTreeNode(
     const ThunderAutoModeStepPath& stepPath,
     std::unique_ptr<ThunderAutoModeStep>& step,
-    const ThunderAutoModeStepTrajectoryBehaviorTreeNode& stepBehaviorTree,
-    std::optional<wpi::math::Pose2d> previousStepEndPose,
-    bool isFirstTrajectoryStep,
-    bool isLastTrajectoryStep,
     ThunderAutoProjectState& state) {
-  const ThunderAutoModeStepTrajectoryBehavior& stepBehavior = stepBehaviorTree.behavior;
-
   ThunderAutoModeEditorState& editorState = state.editorState.autoModeEditorState;
   const bool isStepSelected = (editorState.selectedStepPath == stepPath);
 
@@ -1145,19 +1145,13 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
   }
 
   const std::string& itemName = GetAutoModeStepItemName(*step);
-  const bool warnNoItemSelected = itemName.empty();
   const std::string treeNodeLabel =
-      fmt::format("{}  {}", GetAutoModeStepIcon(step->type()), warnNoItemSelected ? "<none>" : itemName);
+      fmt::format("{}  {}", GetAutoModeStepIcon(step->type()), itemName.empty() ? "<none>" : itemName);
 
-  bool noStartPose = false, noEndPose = false, startPoseMismatch = false;
-  if (stepBehavior.runsTrajectory) {
-    noStartPose = (!isFirstTrajectoryStep && !stepBehavior.startPose.has_value());
-    noEndPose = (!isLastTrajectoryStep && !stepBehavior.endPose.has_value());
-    startPoseMismatch =
-        (!isFirstTrajectoryStep && !Pose2dEquals(stepBehavior.startPose, previousStepEndPose));
-  }
-
-  bool warn = warnNoItemSelected || stepBehavior.errorInfo || noStartPose || noEndPose || startPoseMismatch;
+  const size_t numProblemsInside = GetStepsWithProblemsInside(m_autoModeProblems, stepPath).size();
+  const bool warn =
+      numProblemsInside > 0 ||
+      std::ranges::find(m_autoModeProblems, stepPath, &AutoModeProblem::stepPath) != m_autoModeProblems.end();
 
   if (warn) {
     ImGui::PushStyleColor(ImGuiCol_Text, (ImU32)ThunderAutoColorPalette::kYellow);
@@ -1211,35 +1205,22 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
 
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && warn) {
     auto scopedTooltip = ImGui::Scoped::Tooltip();
-    if (warnNoItemSelected) {
-      ImGui::SetTooltip(ICON_LC_TRIANGLE_ALERT " No %s selected",
-                        ThunderAutoModeStepTypeToString(step->type()));
+    for (const AutoModeProblem& problem : m_autoModeProblems) {
+      if (problem.stepPath == stepPath) {
+        ImGui::Text(ICON_LC_TRIANGLE_ALERT " %s", problem.message().c_str());
+      }
     }
-    if (stepBehavior.errorInfo.isTrajectoryMissing) {
-      ImGui::Text(ICON_LC_TRIANGLE_ALERT " Contains one or more references to\nnon-existent trajectories");
-    }
-    if (stepBehavior.errorInfo.containsNonContinuousSequence) {
-      ImGui::Text(ICON_LC_TRIANGLE_ALERT
-                  " Contains one or more sequences of\nnon-continuous trajectory steps");
-    }
-    if (noStartPose) {
-      ImGui::Text(
-          ICON_LC_TRIANGLE_ALERT
-          " Impossible to determine step start pose\nbecause branches do not share a common\nstart pose");
-    }
-    if (noEndPose) {
-      ImGui::Text(ICON_LC_TRIANGLE_ALERT
-                  " Impossible to determine step end pose\nbecause branches do not share a common\nend pose");
-    }
-    if (startPoseMismatch) {
-      ImGui::Text(ICON_LC_TRIANGLE_ALERT
-                  " Step start pose does not match the end\npose of the previous trajectory step");
+    if (numProblemsInside > 0) {
+      ImGui::Text(ICON_LC_TRIANGLE_ALERT " %s", describeStepsWithProblems(numProblemsInside, true).c_str());
     }
   }
 
   if (ImGui::IsItemActivated() && !isStepSelected) {
     editorState.selectedStepPath = stepPath;
     m_history.addState(state, false);
+
+    // The list can get smaller to make space for the properties of the step.
+    m_shouldRevealSelectedStep = true;
   }
 
   // Right-click the step.
@@ -1303,8 +1284,7 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
     for (const bool condition : {true, false}) {
       const bool shouldToggleDisplay = drawAutoModeBranchTreeNode(
           stepPath.boolBranch(condition), condition ? branchStep.trueBranch : branchStep.elseBranch,
-          stepBehaviorTree.childrenMap.at(condition), previousStepEndPose, isFirstTrajectoryStep,
-          isLastTrajectoryStep, branchStep.editorDisplayTrueBranch == condition, state);
+          branchStep.editorDisplayTrueBranch == condition, state);
       if (shouldToggleDisplay) {
         branchStep.editorDisplayTrueBranch = !branchStep.editorDisplayTrueBranch;
         m_history.addState(state, false);
@@ -1317,9 +1297,8 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
     for (auto& [caseValue, caseBranch] : branchStep.caseBranches) {
       const bool isDisplayed =
           !branchStep.editorDisplayDefaultBranch && branchStep.editorDisplayCaseBranch == caseValue;
-      const bool shouldDisplay = drawAutoModeBranchTreeNode(
-          stepPath.switchBranchCase(caseValue), caseBranch, stepBehaviorTree.childrenMap.at(caseValue),
-          previousStepEndPose, isFirstTrajectoryStep, isLastTrajectoryStep, isDisplayed, state);
+      const bool shouldDisplay =
+          drawAutoModeBranchTreeNode(stepPath.switchBranchCase(caseValue), caseBranch, isDisplayed, state);
       if (shouldDisplay && !isDisplayed) {
         branchStep.editorDisplayCaseBranch = caseValue;
         branchStep.editorDisplayDefaultBranch = false;
@@ -1327,10 +1306,9 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
       }
     }
 
-    const bool shouldDisplayDefault = drawAutoModeBranchTreeNode(
-        stepPath.switchBranchDefault(), branchStep.defaultBranch, stepBehaviorTree.childrenVec.at(0),
-        previousStepEndPose, isFirstTrajectoryStep, isLastTrajectoryStep,
-        branchStep.editorDisplayDefaultBranch, state);
+    const bool shouldDisplayDefault =
+        drawAutoModeBranchTreeNode(stepPath.switchBranchDefault(), branchStep.defaultBranch,
+                                   branchStep.editorDisplayDefaultBranch, state);
     if (shouldDisplayDefault && !branchStep.editorDisplayDefaultBranch) {
       branchStep.editorDisplayDefaultBranch = true;
       m_history.addState(state, false);
@@ -1343,10 +1321,6 @@ bool PropertiesPage::drawAutoModeStepTreeNode(
 bool PropertiesPage::drawAutoModeBranchTreeNode(
     const ThunderAutoModeStepDirectoryPath& path,
     std::list<std::unique_ptr<ThunderAutoModeStep>>& steps,
-    const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
-    std::optional<wpi::math::Pose2d> previousStepEndPose,
-    bool isFirstTrajectoryStep,
-    bool isLastTrajectoryStep,
     bool isDisplayedInEditor,
     ThunderAutoProjectState& state) {
   const ThunderAutoModeStepDirectoryPath::Node& branch = path.path().back();
@@ -1358,12 +1332,23 @@ bool PropertiesPage::drawAutoModeBranchTreeNode(
     ImGui::SetNextItemOpen(true);
   }
 
+  const bool warn = std::ranges::any_of(m_autoModeProblems, [&](const AutoModeProblem& problem) {
+    return problem.stepPath.hasParentPath(path);
+  });
+  if (warn) {
+    ImGui::PushStyleColor(ImGuiCol_Text, (ImU32)ThunderAutoColorPalette::kYellow);
+  }
+
   pushAutoModeStepRowStyle();
   auto scopedTreeNode = ImGui::Scoped::TreeNodeEx(
       label.c_str(), ImGuiTreeNodeFlags_DrawLinesFull | ImGuiTreeNodeFlags_FramePadding |
                          ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DefaultOpen |
                          ImGuiTreeNodeFlags_AllowOverlap);
   popAutoModeStepRowStyle();
+
+  if (warn) {
+    ImGui::PopStyleColor();
+  }
 
   // Dropping something on the name of the branch adds it to the end of the branch.
   if (auto scopedDragTarget = ImGui::Scoped::DragDropTarget()) {
@@ -1428,8 +1413,7 @@ bool PropertiesPage::drawAutoModeBranchTreeNode(
   }
 
   if (scopedTreeNode) {
-    drawAutoModeStepsTree(path, steps, behaviorTree, previousStepEndPose, isFirstTrajectoryStep,
-                          isLastTrajectoryStep, state);
+    drawAutoModeStepsTree(path, steps, state);
   }
 
   return isDisplayButtonClicked;
@@ -1437,16 +1421,7 @@ bool PropertiesPage::drawAutoModeBranchTreeNode(
 
 void PropertiesPage::drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPath& parentPath,
                                            std::list<std::unique_ptr<ThunderAutoModeStep>>& steps,
-                                           const ThunderAutoModeStepTrajectoryBehaviorTreeNode& behaviorTree,
-                                           std::optional<wpi::math::Pose2d> originalPreviousStepEndPose,
-                                           bool isFirstTrajectoryStep,
-                                           bool isLastTrajectoryStep,
                                            ThunderAutoProjectState& state) {
-  ThunderAutoAssert(steps.size() == behaviorTree.childrenVec.size());
-
-  const ThunderAutoModeStepTrajectoryBehavior& behavior = behaviorTree.behavior;
-
-  std::optional<wpi::math::Pose2d> previousStepEndPose = originalPreviousStepEndPose;
   ThunderAutoModeStepPath stepPath(parentPath, 0);
   size_t stepIndex = 0;
   bool isLastStepExpanded = false;
@@ -1455,19 +1430,8 @@ void PropertiesPage::drawAutoModeStepsTree(const ThunderAutoModeStepDirectoryPat
 
     auto scopedID = ImGui::Scoped::ID(step->getID());
 
-    bool first = false, last = false;
-    if (behavior.trajectoryStepRange.has_value()) {
-      first = isFirstTrajectoryStep && (stepIndex == behavior.trajectoryStepRange->first);
-      last = isLastTrajectoryStep && (stepIndex == behavior.trajectoryStepRange->second);
-    }
+    isLastStepExpanded = drawAutoModeStepTreeNode(stepPath, step, state);
 
-    const ThunderAutoModeStepTrajectoryBehaviorTreeNode& stepBehaviorTree =
-        behaviorTree.childrenVec.at(stepIndex);
-
-    isLastStepExpanded =
-        drawAutoModeStepTreeNode(stepPath, step, stepBehaviorTree, previousStepEndPose, first, last, state);
-
-    previousStepEndPose = stepBehaviorTree.behavior.endPose;
     stepIndex++;
   }
 
@@ -1648,6 +1612,8 @@ void PropertiesPage::presentAutoModeSelectedStepProperties(ThunderAutoProjectSta
     ImGui::Text("No step selected");
     ImGui::SameLine();
     ImGui::Dummy(ImVec2(0.f, ImGui::GetFrameHeight()));
+
+    presentAutoModeProblemsInside(std::nullopt, state);
     return;
   }
 
@@ -1671,6 +1637,122 @@ void PropertiesPage::presentAutoModeSelectedStepProperties(ThunderAutoProjectSta
       break;
     default:
       ThunderAutoUnreachable("Invalid auto mode step type");
+  }
+
+  presentAutoModeSelectedStepProblems(state);
+}
+
+static void presentWarningText(const std::string& text) {
+  auto scopedTextColor = ImGui::Scoped::StyleColor(ImGuiCol_Text, (ImU32)ThunderAutoColorPalette::kYellow);
+  ImGui::TextWrapped(ICON_LC_TRIANGLE_ALERT " %s", text.c_str());
+}
+
+void PropertiesPage::presentAutoModeSelectedStepProblems(ThunderAutoProjectState& state) {
+  // Selecting something else changes the state, so don't refer to the path in there.
+  const ThunderAutoModeStepPath stepPath = *state.editorState.autoModeEditorState.selectedStepPath;
+
+  // The step might have been changed since the problems were found.
+  m_autoModeProblems = FindAutoModeProblems(state.currentAutoMode(), state.trajectories);
+
+  bool isBlocked = false;
+  std::optional<ThunderAutoProjectState> fixedState;
+
+  int index = 0;
+  for (const AutoModeProblem& problem : m_autoModeProblems) {
+    if (problem.stepPath != stepPath) {
+      continue;
+    }
+    auto scopedID = ImGui::Scoped::ID(index++);
+
+    presentWarningText(problem.message());
+    isBlocked |= problem.isAutoModeBlocked();
+
+    if (problem.type == AutoModeProblem::Type::NOT_CONTINUOUS) {
+      if (auto newState = presentAutoModeProblemFixes(problem, state)) {
+        fixedState = std::move(newState);
+      }
+    }
+  }
+
+  if (isBlocked) {
+    ImGui::TextWrapped("The robot won't run this auto mode until this is fixed.");
+  }
+
+  if (fixedState) {
+    state = std::move(*fixedState);
+    m_history.addState(state);
+    return;
+  }
+
+  presentAutoModeProblemsInside(stepPath, state);
+}
+
+std::optional<ThunderAutoProjectState> PropertiesPage::presentAutoModeProblemFixes(
+    const AutoModeProblem& problem,
+    const ThunderAutoProjectState& state) {
+  std::optional<ThunderAutoProjectState> fixedState;
+  bool hasFix = false;
+
+  using enum AutoModeProblemFix;
+  for (const AutoModeProblemFix fix : {MOVE_START, MOVE_PREVIOUS_END}) {
+    std::optional<AutoModeProblemFixResult> result = TryFixAutoModeProblem(state, problem, fix);
+    if (!result) {
+      continue;
+    }
+    hasFix = true;
+
+    const std::string label =
+        (fix == MOVE_START) ? fmt::format("Move Start of \"{}\"###Move Start", problem.itemName)
+                            : fmt::format("Move End of \"{}\"###Move End", problem.previousTrajectoryName);
+    {
+      auto scopedDisabled = ImGui::Scoped::Disabled(result->isPointLocked);
+      if (ImGui::Button(label.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0.f))) {
+        ThunderAutoLogger::Info("Fixing auto mode step at \"{}\": {}",
+                                ThunderAutoModeStepPathToString(problem.stepPath),
+                                label.substr(0, label.find("###")));
+        fixedState = std::move(result->state);
+      }
+    }
+
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled)) {
+      auto scopedTooltip = ImGui::Scoped::Tooltip();
+      if (result->isPointLocked) {
+        ImGui::Text(ICON_LC_LOCK " This point is locked");
+      } else {
+        const std::string& target = (fix == MOVE_START) ? problem.previousTrajectoryName : problem.itemName;
+        ImGui::Text("Match the %s of \"%s\"", (fix == MOVE_START) ? "end" : "start", target.c_str());
+        if (!result->otherChangedTrajectories.empty()) {
+          ImGui::Text("Also changes linked trajectories: %s",
+                      fmt::format("{}", fmt::join(result->otherChangedTrajectories, ", ")).c_str());
+        }
+        if (!result->autoModesWithNewProblems.empty()) {
+          ImGui::Text(ICON_LC_TRIANGLE_ALERT " Causes a problem in: %s",
+                      fmt::format("{}", fmt::join(result->autoModesWithNewProblems, ", ")).c_str());
+        }
+      }
+    }
+  }
+
+  if (!hasFix && problem.itemName != problem.previousTrajectoryName) {
+    ImGui::TextWrapped("Moving either trajectory would cause a problem in another step.");
+  }
+  return fixedState;
+}
+
+void PropertiesPage::presentAutoModeProblemsInside(const std::optional<ThunderAutoModeStepPath>& stepPath,
+                                                   ThunderAutoProjectState& state) {
+  const std::vector<ThunderAutoModeStepPath> stepPaths =
+      GetStepsWithProblemsInside(m_autoModeProblems, stepPath);
+  if (stepPaths.empty()) {
+    return;
+  }
+
+  presentWarningText(describeStepsWithProblems(stepPaths.size(), stepPath.has_value()));
+
+  if (ImGui::Button("Show Problem", ImVec2(ImGui::GetContentRegionAvail().x, 0.f))) {
+    state.editorState.autoModeEditorState.selectedStepPath = stepPaths.front();
+    m_history.addState(state, false);
+    m_shouldRevealSelectedStep = true;
   }
 }
 

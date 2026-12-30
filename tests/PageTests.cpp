@@ -1,5 +1,6 @@
 #include "ImGuiTestFixture.hpp"
 
+#include <ThunderAuto/AutoModeProblems.hpp>
 #include <ThunderAuto/DocumentEditManager.hpp>
 #include <ThunderAuto/Pages/ActionsPage.hpp>
 #include <ThunderAuto/Pages/EditorPage.hpp>
@@ -442,6 +443,116 @@ TEST_CASE_METHOD(AutoModeStepsTestFixture, "PropertiesPage.AddsAndDeletesCases",
   runFrames(2);
   CHECK(steps() == "A, First, B, Switch{0:  | }");
   CHECK(selectedStep() == "");
+}
+
+/**
+ * Presents the Properties page with an auto mode that has a problem inside of a branch:
+ *
+ *   Trajectory "First"
+ *   Boolean condition "Condition"
+ *     TRUE: Trajectory "Second", which starts 3 m away from the end of "First"
+ *     ELSE: empty
+ */
+class AutoModeProblemsTestFixture : public PageTestFixture {
+  EditorPage m_editorPage{history};
+  PropertiesPage m_propertiesPage{history, m_editorPage};
+
+ protected:
+  static constexpr const char* kProperties = "Selected Step Properties";
+
+  ThunderAutoProjectState initialState;
+
+  AutoModeProblemsTestFixture() {
+    using Waypoint = ThunderAutoTrajectorySkeletonWaypoint;
+    const Waypoint::HeadingWeights weights(1.0, 1.0);
+    ThunderAutoProjectState& state = initialState;
+    state.trajectories["First"] = ThunderAutoTrajectorySkeleton(
+        {Waypoint(Point2d(1_m, 2_m), 0_deg, weights), Waypoint(Point2d(2_m, 2_m), 0_deg, weights)}, 0_deg,
+        90_deg);
+    state.trajectories["Second"] = ThunderAutoTrajectorySkeleton(
+        {Waypoint(Point2d(5_m, 2_m), 0_deg, weights), Waypoint(Point2d(6_m, 2_m), 0_deg, weights)}, 0_deg,
+        0_deg);
+
+    auto& steps = state.autoModes["Auto"].steps;
+    steps.push_back(MakeAutoModeStep(ThunderAutoModeStepType::TRAJECTORY, "First"));
+    steps.push_back(MakeAutoModeStep(ThunderAutoModeStepType::BRANCH_BOOL, "Condition"));
+    static_cast<ThunderAutoModeBoolBranchStep&>(*steps.back())
+        .trueBranch.push_back(MakeAutoModeStep(ThunderAutoModeStepType::TRAJECTORY, "Second"));
+
+    state.editorState.view = ThunderAutoEditorState::View::AUTO_MODE;
+    state.editorState.autoModeEditorState.currentAutoModeName = "Auto";
+
+    m_editorPage.setupField(settings);
+    m_propertiesPage.setup(settings);
+
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.UserSizes[UISIZE_PROPERTIES_PAGE_START_WIDTH] = 400.f;
+    style.UserSizes[UISIZE_PROPERTIES_PAGE_START_HEIGHT] = 700.f;
+  }
+
+  void open() { PageTestFixture::open(m_propertiesPage, initialState); }
+
+  static ThunderAutoModeStepPath problemStepPath() {
+    return ThunderAutoModeStepPath(ThunderAutoModeStepPath(1).boolBranch(true), 0);
+  }
+
+  std::optional<ThunderAutoModeStepPath> selectedStepPath() {
+    return history.currentState().editorState.autoModeEditorState.selectedStepPath;
+  }
+
+  size_t countProblems() {
+    const ThunderAutoProjectState state = history.currentState();
+    return FindAutoModeProblems(state.currentAutoMode(), state.trajectories).size();
+  }
+};
+
+TEST_CASE_METHOD(AutoModeProblemsTestFixture, "PropertiesPage.AddsButtonToShowProblem", "[PropertiesPage]") {
+  auto& selectedPath = initialState.editorState.autoModeEditorState.selectedStepPath;
+  SECTION("Without a selected step") {
+    open();
+  }
+  SECTION("From the branch that contains it") {
+    selectedPath = ThunderAutoModeStepPath(1);
+    open();
+  }
+  click({"Properties", {kProperties, "Show Problem"}});
+  CHECK(selectedStepPath() == problemStepPath());
+}
+
+TEST_CASE_METHOD(AutoModeProblemsTestFixture, "PropertiesPage.AddsButtonsToFixMismatch", "[PropertiesPage]") {
+  initialState.editorState.autoModeEditorState.selectedStepPath = problemStepPath();
+
+  SECTION("Move the start") {
+    open();
+    click({"Properties", {kProperties, 0, "###Move Start"}});
+    CHECK(countProblems() == 0);
+
+    const ThunderAutoTrajectorySkeleton second = history.currentState().trajectories.at("Second");
+    CHECK(second.front().position() == Point2d(2_m, 2_m));
+    CHECK(second.startRotation() == CanonicalAngle(90_deg));
+  }
+  SECTION("Move the end of the previous trajectory") {
+    open();
+    click({"Properties", {kProperties, 0, "###Move End"}});
+    CHECK(countProblems() == 0);
+
+    const ThunderAutoTrajectorySkeleton first = history.currentState().trajectories.at("First");
+    CHECK(first.back().position() == Point2d(5_m, 2_m));
+    CHECK(first.endRotation() == CanonicalAngle(0_deg));
+  }
+  SECTION("Not if the point is locked") {
+    initialState.trajectories.at("Second").front().setEditorLocked(true);
+    open();
+    click({"Properties", {kProperties, 0, "###Move Start"}});
+    CHECK(countProblems() == 1);
+    CHECK(history.currentState() == initialState);
+    return;
+  }
+
+  // It's a single change, and the step stays selected.
+  CHECK(selectedStepPath() == problemStepPath());
+  history.undo();
+  CHECK(history.currentState() == initialState);
 }
 
 TEST_CASE("EditorPage.NumbersDisplayedTrajectorySteps", "[EditorPage]") {
